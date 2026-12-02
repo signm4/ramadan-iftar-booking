@@ -233,15 +233,37 @@ def start_checkout(date, quantity, donor):
     ref = day_ref('MasjidBilal', date)
     hold = dict(id=token, quantity=quantity, amount=amount, donor=donor, created=int(time.time()))
     reserve(ref, quantity, hold=hold)
-    # Keep the hold if Stripe's response is uncertain; never release a possibly paid booking.
-    checkout = stripe.checkout.Session.create(
-        ui_mode='embedded', mode='payment', payment_method_types=['card'],
-        line_items=[dict(price_data=dict(currency='usd', unit_amount=amount, product_data=dict(name=f'Iftar sponsorship: {quantity} slot(s), {date}')), quantity=1)],
-        customer_email=donor['email'], metadata=dict(date=date, booking_id=token),
-        expires_at=int(time.time())+1860,
-        return_url=url_for('stripe_return', _external=True)+'?session_id={CHECKOUT_SESSION_ID}',
-        idempotency_key=token)
-    ref.child('holds').child(token).update({'session_id':checkout.id})
+    # Release only definitively rejected requests; retain uncertain payments.
+    try:
+        checkout = stripe.checkout.Session.create(
+            ui_mode='embedded', mode='payment', payment_method_types=['card'],
+            line_items=[dict(price_data=dict(currency='usd', unit_amount=amount, product_data=dict(name=f'Iftar sponsorship: {quantity} slot(s), {date}')), quantity=1)],
+            customer_email=donor['email'], metadata=dict(date=date, booking_id=token),
+            expires_at=int(time.time())+3600,
+            return_url=url_for('stripe_return', _external=True)+'?session_id={CHECKOUT_SESSION_ID}',
+            idempotency_key=token)
+    except stripe.StripeError as exc:
+        status = getattr(exc, 'http_status', None)
+        app.logger.error('Stripe checkout rejected: type=%s status=%s code=%s param=%s request_id=%s',
+                         type(exc).__name__, status, getattr(exc, 'code', None),
+                         getattr(exc, 'param', None), getattr(exc, 'request_id', None))
+        if status in (400, 401, 402, 403, 404):
+            def release(data):
+                data = data or {}
+                holds = data.get('holds') or {}
+                current = holds.get(token)
+                if current and not current.get('session_id'):
+                    holds.pop(token)
+                    data.update(holds=holds, slots_filled=len(slot_map(data)),
+                                slots_remaining=SLOTS_PER_DAY-len(slot_map(data))-sum(h['quantity'] for h in holds.values()))
+                return data
+            ref.transaction(release)
+        raise
+    def attach_session(data):
+        if data:
+            data['session_id'] = checkout.id
+        return data
+    ref.child('holds').child(token).transaction(attach_session)
     session['stripe_booking_id'] = token
     return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"><script src="https://js.stripe.com/v3/"></script></head><body><main class="form-container"><h1>Complete your sponsorship</h1><p>Stripe test mode. No real charge.</p><div id="checkout"></div><p id="error" role="alert"></p></main><script>
     (async()=>{try{const stripe=Stripe({{ key|tojson }});const checkout=await stripe.initEmbeddedCheckout({fetchClientSecret:async()=>{{ client_secret|tojson }}});checkout.mount('#checkout');}catch(e){document.getElementById('error').textContent='Unable to load checkout. Please contact the masjid.';}})();
