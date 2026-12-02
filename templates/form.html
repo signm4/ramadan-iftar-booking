@@ -8,17 +8,7 @@
 </head>
 <body>
     <!-- Header Section -->
-    <header class="header">
-        <!-- Main Logo -->
-        <div class="main-logo-container">
-            <img src="{{ url_for('static', filename='mainLogo.jpg') }}" alt="Main Logo" class="main-logo">
-        </div>
-
-        <!-- Admin Login -->
-        <div class="admin-login-container">
-            <a href="/admin-login/{{ masjid }}" class="admin-login">Admin Login</a>
-        </div>
-    </header>
+    <header class="site-header"><div class="brand">Islamic Center of Hays County<small>Masjid Bilal</small></div><a href="/admin-login/{{ masjid }}">Admin Login</a></header>
 
     <!-- Form Section -->
     <div class="form-container">
@@ -27,7 +17,7 @@
             <img src="{{ url_for('static', filename=masjid ~ '_logo.jpg') }}" alt="{{ masjid }} Logo" class="masjid-logo">
         </div>
 
-        <h1>Book Your Iftar Slot</h1>
+        <div class="intro"><p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1><p>Support our community by sponsoring an Iftar meal this Ramadan.</p></div><div class="sponsor-summary"><div><strong>$250</strong><span>Per sponsorship slot</span></div><div><strong>$2,000</strong><span>Full Iftar sponsorship</span></div></div><h2>Book your sponsorship</h2>
         <form action="/book/{{ masjid }}" method="POST" enctype="multipart/form-data" class="booking-form">
             <label for="date">Select Date (Fri-Sun):</label>
             <input type="date" id="date" name="date" required
@@ -67,10 +57,11 @@
             <label for="payment-proof">Upload Payment Confirmation:</label>
             <input type="file" id="payment-proof" name="payment-proof" accept="image/*" required>
 
-            <button type="submit" class="submit-button">Book</button>
+            <button type="submit" class="submit-button">Confirm sponsorship</button>
         </form>
     </div>
 
+<footer class="site-footer"><p>Islamic Center of Hays County · Kyle, Texas</p><p>Powered by BookIftar.com</p></footer>
     <!-- JavaScript Section -->
     <script>
         const PRICE_PER_SLOT = 250; // Define the price per slot
