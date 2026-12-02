@@ -44,7 +44,7 @@
                 <option value="" disabled selected>Select Payment Method</option>
                 <option value="Zelle">Zelle</option>
                 <option value="Venmo">Venmo</option>
-                <option value="CreditCard">Credit Card</option>
+                {% if stripe_enabled %}<option value="CreditCard">Card, Apple Pay or Google Pay (test)</option>{% endif %}
                 <option value="Cash">Cash</option>
                 <option value="Check">Check</option>
             </select>
@@ -54,7 +54,8 @@
                 <a id="payment-link" href="#" target="_blank" style="display: none;">Proceed to Payment</a>
             </div>
 
-            <label for="payment-proof">Upload Payment Confirmation:</label>
+            <div id="fee-option" hidden><label><input type="checkbox" name="cover_fee" value="yes" id="cover-fee"> Help cover processing fees <span id="fee-value"></span></label></div>
+            <label id="proof-label" for="payment-proof">Upload Payment Confirmation:</label>
             <input type="file" id="payment-proof" name="payment-proof" accept="image/*" required>
 
             <button type="submit" class="submit-button">Confirm sponsorship</button>
@@ -62,89 +63,60 @@
     </div>
 
 <footer class="site-footer"><p>Islamic Center of Hays County · Kyle, Texas</p><p>Powered by BookIftar.com</p></footer>
-    <!-- JavaScript Section -->
-    <script>
-        const PRICE_PER_SLOT = 250; // Define the price per slot
-        const paymentDetails = {
-            "Zelle": "Send your payment to donate@masjidbilaltx.org.",
-            "Venmo": "Send your payment using the link below.",
-            "CreditCard": "Click the link below to proceed with your credit card payment.",
-            "Cash": "Please provide cash directly to the masjid.",
-            "Check": "Please deliver your check to the masjid."
-        };
-        const paymentLinks = {
-            "Venmo": "https://venmo.com/u/ichc-masjidbilal",
-            "CreditCard": "https://donate.charitystack.com/1ecc2fec-72fc-4b88-89bd-e03e8d15465d",
-        };
-
-        // Update total amount dynamically
-        document.getElementById('quantity').addEventListener('change', function () {
-            const quantity = parseInt(this.value, 10);
-            const totalAmountDiv = document.getElementById('total-amount');
-            const totalAmount = quantity * PRICE_PER_SLOT;
-            totalAmountDiv.textContent = `Total Amount Due: $${totalAmount}`;
-        });
-
-        // Update payment instructions dynamically
-        document.getElementById('payment-method').addEventListener('change', function () {
-            const method = this.value;
-            const quantity = parseInt(document.getElementById('quantity').value, 10) || 0;
-            const totalAmount = quantity * PRICE_PER_SLOT;
-            const paymentInstructions = document.getElementById('payment-instructions');
-            const paymentDetailsText = document.getElementById('payment-details');
-            const paymentLink = document.getElementById('payment-link');
-
-            if (paymentDetails[method]) {
-                paymentInstructions.style.display = "block";
-                paymentDetailsText.textContent = `${paymentDetails[method]} ${method === "CreditCard" || method === "Venmo" ? "" : `Amount: $${totalAmount}`}`;
-
-                if (paymentLinks[method]) {
-                    paymentLink.href = `${paymentLinks[method]}${method === "CreditCard" ? `?amount=${totalAmount}&fund=Ramadan+Fund` : ""}`;
-                    paymentLink.style.display = "inline-block";
-                    paymentLink.textContent = `Proceed to ${method} Payment`;
-                } else {
-                    paymentLink.style.display = "none";
-                }
-            } else {
-                paymentInstructions.style.display = "none";
-            }
-        });
-
-        // Fetch available slots dynamically
-        document.getElementById('date').addEventListener('change', function () {
-            const date = this.value;
-            const masjid = "{{ masjid }}";
-
-            fetch(`/available-slots/${masjid}?date=${date}`)
-                .then(response => response.json())
-                .then(data => {
-                    const quantitySelect = document.getElementById('quantity');
-                    quantitySelect.innerHTML = ''; // Clear existing options
-
-                    if (data.status === "success") {
-                        const availableSlots = data.available_slots;
-                        if (availableSlots > 0) {
-                            for (let i = 1; i <= availableSlots; i++) {
-                                const option = document.createElement('option');
-                                option.value = i;
-                                option.textContent = i;
-                                quantitySelect.appendChild(option);
-                            }
-                            document.getElementById('availability').textContent = `Available Slots: ${availableSlots}`;
-                        } else {
-                            document.getElementById('availability').textContent = "No slots available for the selected date.";
-                            alert("No slots are available for this date.");
-                        }
-                    } else {
-                        alert(data.message);
-                        document.getElementById('availability').textContent = data.message;
-                    }
-                })
-                .catch(error => {
-                    console.error("Error fetching available slots:", error);
-                    alert("An error occurred while checking slot availability.");
-                });
-        });
-    </script>
+<script>
+const quantity = document.getElementById('quantity');
+const method = document.getElementById('payment-method');
+const cover = document.getElementById('cover-fee');
+const proof = document.getElementById('payment-proof');
+const date = document.getElementById('date');
+const link = document.getElementById('payment-link');
+const instructions = {
+    Zelle: 'Send your payment to donate@masjidbilaltx.org.',
+    Venmo: 'Send your payment to @ichc-masjidbilal.',
+    CreditCard: 'Continue to secure Stripe test checkout. No real charge.',
+    Cash: 'Please provide cash directly to the masjid.',
+    Check: 'Please deliver your check to the masjid.'
+};
+function refresh() {
+    const card = method.value === 'CreditCard';
+    const base = Number(quantity.value || 0) * 25000;
+    const fee = base ? Math.ceil((base + 30) * 1000 / 971) - base : 0;
+    document.getElementById('fee-option').hidden = !card;
+    document.getElementById('fee-value').textContent = '($' + (fee / 100).toFixed(2) + ')';
+    document.getElementById('proof-label').hidden = card;
+    proof.hidden = card;
+    proof.disabled = card;
+    proof.required = !card;
+    document.getElementById('total-amount').textContent = 'Total Amount Due: $' + ((base + (card && cover.checked ? fee : 0)) / 100).toFixed(2);
+    document.getElementById('payment-instructions').style.display = method.value ? 'block' : 'none';
+    document.getElementById('payment-details').textContent = instructions[method.value] || '';
+    link.style.display = method.value === 'Venmo' ? 'inline-block' : 'none';
+    link.href = 'https://venmo.com/u/ichc-masjidbilal';
+    link.rel = 'noopener noreferrer';
+}
+quantity.addEventListener('change', refresh);
+method.addEventListener('change', refresh);
+cover.addEventListener('change', refresh);
+date.addEventListener('change', async () => {
+    const selected = date.value;
+    const status = document.getElementById('availability');
+    quantity.replaceChildren(new Option('Select Slots', ''));
+    refresh();
+    try {
+        const response = await fetch({{ url_for('available_slots', masjid=masjid)|tojson }} + '?date=' + encodeURIComponent(selected));
+        const data = await response.json();
+        if (date.value !== selected) return;
+        if (data.status !== 'success') {
+            status.textContent = data.message;
+            return;
+        }
+        for (let i = 1; i <= data.available_slots; i++) quantity.add(new Option(String(i), String(i)));
+        status.textContent = 'Available Slots: ' + data.available_slots;
+    } catch (error) {
+        if (date.value === selected) status.textContent = 'Unable to check availability. Please try again.';
+    }
+});
+refresh();
+</script>
 </body>
 </html>
