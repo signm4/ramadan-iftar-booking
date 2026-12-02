@@ -17,7 +17,7 @@
             <img src="{{ url_for('static', filename=masjid ~ '_logo.jpg') }}" alt="{{ masjid }} Logo" class="masjid-logo">
         </div>
 
-        <div class="intro"><p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1><p>Support our community by sponsoring an Iftar meal this Ramadan.</p></div><div class="sponsor-summary"><div><strong>$250</strong><span>Per sponsorship slot</span></div><div><strong>$2,000</strong><span>Full Iftar sponsorship</span></div></div><h2>Book your sponsorship</h2>
+        <div class="intro"><p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1><p>Support our community by sponsoring an Iftar meal this Ramadan.</p></div><div class="sponsor-summary"><div><strong>$250</strong><span>Per sponsorship slot</span></div><div><strong>$5,000</strong><span>Full Iftar sponsorship</span></div></div><h2>Book your sponsorship</h2>
         <form action="/book/{{ masjid }}" method="POST" enctype="multipart/form-data" class="booking-form">
             <label for="date">Select Date (Fri-Sun):</label>
             <input type="date" id="date" name="date" required
