@@ -157,7 +157,7 @@ def reserve(ref, quantity, donor=None, hold=None):
     return ref.transaction(change)
 
 def settle(checkout):
-    meta = checkout.metadata
+    meta = checkout.metadata.to_dict()
     date, token = meta.get('date'), meta.get('booking_id')
     if not valid_date(date) or not token or checkout.livemode:
         raise ValueError('Invalid checkout')
@@ -217,7 +217,7 @@ def stripe_return():
     if not STRIPE_ENABLED:
         abort(404)
     checkout = stripe.checkout.Session.retrieve(request.args.get('session_id',''))
-    if checkout.metadata.get('booking_id') != session.get('stripe_booking_id'):
+    if checkout.metadata.to_dict().get('booking_id') != session.get('stripe_booking_id'):
         abort(403)
     settle(checkout)
     if checkout.payment_status == 'paid' and checkout.status == 'complete':
