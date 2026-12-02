@@ -236,7 +236,7 @@ def start_checkout(date, quantity, donor):
     # Release only definitively rejected requests; retain uncertain payments.
     try:
         checkout = stripe.checkout.Session.create(
-            ui_mode='embedded', mode='payment',
+            ui_mode='embedded_page', mode='payment', allowed_payment_method_types=['card'],
             line_items=[dict(price_data=dict(currency='usd', unit_amount=amount, product_data=dict(name=f'Iftar sponsorship: {quantity} slot(s), {date}')), quantity=1)],
             customer_email=donor['email'], metadata=dict(date=date, booking_id=token),
             expires_at=int(time.time())+3600,
@@ -265,8 +265,8 @@ def start_checkout(date, quantity, donor):
         return data
     ref.child('holds').child(token).transaction(attach_session)
     session['stripe_booking_id'] = token
-    return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"><script src="https://js.stripe.com/v3/"></script></head><body><main class="form-container"><h1>Complete your sponsorship</h1><p>Stripe test mode. No real charge.</p><div id="checkout"></div><p id="error" role="alert"></p></main><script>
-    (async()=>{try{const stripe=Stripe({{ key|tojson }});const checkout=await stripe.initEmbeddedCheckout({fetchClientSecret:async()=>{{ client_secret|tojson }}});checkout.mount('#checkout');}catch(e){document.getElementById('error').textContent='Unable to load checkout. Please contact the masjid.';}})();
+    return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"><script src="https://js.stripe.com/endive/stripe.js"></script></head><body><main class="form-container"><h1>Complete your sponsorship</h1><p>Stripe test mode. No real charge.</p><div id="checkout"></div><p id="error" role="alert"></p></main><script>
+    (async()=>{try{const stripe=Stripe({{ key|tojson }});const checkout=await stripe.createEmbeddedCheckoutPage({fetchClientSecret:async()=>{{ client_secret|tojson }}});checkout.mount('#checkout');}catch(e){document.getElementById('error').textContent='Unable to load checkout. Please contact the masjid.';}})();
     </script></body></html>""", key=STRIPE_PUBLIC, client_secret=checkout.client_secret)
 
 @app.route('/book/<masjid>', methods=['POST'])
