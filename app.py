@@ -1,6 +1,8 @@
 from flask import Flask, request, render_template, jsonify, redirect, url_for, session, make_response
 from datetime import datetime, timedelta
-import os, csv, io
+import os, csv, io, time, secrets
+import stripe
+from flask import abort, render_template_string
 import zipfile
 # from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -22,7 +24,7 @@ firebase_admin.initialize_app(cred, {
 
 # Flask app setup
 app = Flask(__name__, static_folder='static')
-app.secret_key = os.getenv('SECRET_KEY', 'default_secret_key')
+app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
 # app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv('DATABASE_URL', 'sqlite:///bookings.db')
 # app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
@@ -64,7 +66,7 @@ def masjid_form(masjid):
         print(f"Masjid: {masjid}")
         
         # Render the form.html template, passing the masjid variable
-        return render_template('form.html', masjid=masjid)
+        return render_template('form.html', masjid=masjid, stripe_enabled=STRIPE_ENABLED)
     except Exception as e:
         # Log the error and return a generic error message
         print(f"Error rendering form.html for masjid: {masjid}. Error: {e}")
@@ -76,6 +78,8 @@ from datetime import datetime
 
 @app.route('/available-slots/<masjid>', methods=['GET'])
 def available_slots(masjid):
+    if masjid != 'MasjidBilal':
+        abort(404)
     date = request.args.get('date')
     if not date:
         return jsonify({"status": "error", "message": "Date is required."})
@@ -94,13 +98,13 @@ def available_slots(masjid):
 
     # Fetch data from Firebase
     year = date.split('-')[0]
-    ref = db.reference(f'bookings/{masjid}/{year}/{date}')
-    data = ref.get()
+    ref = day_ref(masjid, date)
+    data = reconcile(ref) if STRIPE_ENABLED else ref.get()
 
     # If the date doesn't exist, default to the daily capacity
     available_slots = SLOTS_PER_DAY
     if data:
-        available_slots = max(0, SLOTS_PER_DAY - data.get('slots_filled', 0))
+        available_slots = max(0, SLOTS_PER_DAY - len(slot_map(data)) - sum(h['quantity'] for h in (data.get('holds') or {}).values()))
 
     return jsonify({"status": "success", "available_slots": available_slots})
 
@@ -110,14 +114,151 @@ import uuid
 
 PRICE_PER_SLOT = 250
 SLOTS_PER_DAY = 20
+stripe.api_key = os.getenv('STRIPE_SECRET_KEY', '')
+STRIPE_PUBLIC = os.getenv('STRIPE_PUBLISHABLE_KEY', '')
+STRIPE_ENABLED = stripe.api_key.startswith('sk_test_') and STRIPE_PUBLIC.startswith('pk_test_')
+BOOKINGS_ROOT = 'stripe_test_bookings' if STRIPE_ENABLED else 'bookings'
+
+def slot_map(data):
+    raw = (data or {}).get('slots') or {}
+    if isinstance(raw, list):
+        raw = {str(i): v for i, v in enumerate(raw) if v}
+    return {str(k): v for k, v in raw.items() if v}
+
+def day_ref(masjid, date):
+    return db.reference(f'{BOOKINGS_ROOT}/{masjid}/2027/{date}')
+
+def valid_date(date):
+    try:
+        d = datetime.strptime(date, '%Y-%m-%d')
+        return d.strftime('%Y-%m-%d') == date and datetime(2027,2,8) <= d <= datetime(2027,3,9) and d.weekday() in (4,5,6)
+    except (ValueError, TypeError):
+        return False
+
+class CapacityError(Exception):
+    pass
+
+def reserve(ref, quantity, donor=None, hold=None):
+    def change(data):
+        data = data or {}
+        slots = slot_map(data)
+        holds = data.get('holds') or {}
+        occupied = len(slots) + sum(h['quantity'] for h in holds.values())
+        if occupied + quantity > SLOTS_PER_DAY:
+            raise CapacityError()
+        if hold:
+            holds[hold['id']] = hold
+        else:
+            free = [str(i) for i in range(1, SLOTS_PER_DAY+1) if str(i) not in slots]
+            for k in free[:quantity]:
+                slots[k] = donor
+        data.update(slots=slots, holds=holds, slots_filled=len(slots), slots_remaining=SLOTS_PER_DAY-len(slots)-sum(h['quantity'] for h in holds.values()))
+        return data
+    return ref.transaction(change)
+
+def settle(checkout):
+    meta = checkout.metadata
+    date, token = meta.get('date'), meta.get('booking_id')
+    if not valid_date(date) or not token or checkout.livemode:
+        raise ValueError('Invalid checkout')
+    ref = day_ref('MasjidBilal', date)
+    def change(data):
+        data = data or {}
+        holds = data.get('holds') or {}
+        slots = slot_map(data)
+        hold = holds.get(token)
+        if not hold:
+            return data
+        if hold.get('session_id') not in (None, checkout.id):
+            raise ValueError('Session mismatch')
+        if checkout.status == 'complete' and checkout.payment_status == 'paid':
+            if checkout.amount_total != hold['amount'] or checkout.currency != 'usd':
+                raise ValueError('Amount mismatch')
+            free = [str(i) for i in range(1,SLOTS_PER_DAY+1) if str(i) not in slots]
+            if len(free) < hold['quantity']:
+                raise CapacityError()
+            donor = dict(hold['donor'], payment_status='Paid (test)', stripe_session=checkout.id, stripe_payment_intent=checkout.payment_intent, payment_total_cents=hold['amount'])
+            for k in free[:hold['quantity']]:
+                slots[k] = donor
+        elif checkout.status != 'expired':
+            return data
+        holds.pop(token, None)
+        data.update(slots=slots, holds=holds, slots_filled=len(slots), slots_remaining=SLOTS_PER_DAY-len(slots)-sum(h['quantity'] for h in holds.values()))
+        return data
+    ref.transaction(change)
+
+def reconcile(ref):
+    data = ref.get() or {}
+    for hold in (data.get('holds') or {}).values():
+        if hold.get('session_id'):
+            try:
+                checkout = stripe.checkout.Session.retrieve(hold['session_id'])
+                if checkout.status in ('complete','expired'):
+                    settle(checkout)
+            except Exception:
+                app.logger.warning('Stripe reservation reconciliation failed')
+    return ref.get() or {}
+
+@app.post('/stripe-webhook')
+def stripe_webhook():
+    secret = os.getenv('STRIPE_WEBHOOK_SECRET')
+    if not STRIPE_ENABLED or not secret:
+        abort(503)
+    try:
+        event = stripe.Webhook.construct_event(request.get_data(), request.headers.get('Stripe-Signature',''), secret)
+    except (ValueError, stripe.SignatureVerificationError):
+        abort(400)
+    if event.type in ('checkout.session.completed','checkout.session.expired'):
+        settle(event.data.object)
+    return '', 200
+
+@app.get('/stripe-return')
+def stripe_return():
+    if not STRIPE_ENABLED:
+        abort(404)
+    checkout = stripe.checkout.Session.retrieve(request.args.get('session_id',''))
+    if checkout.metadata.get('booking_id') != session.get('stripe_booking_id'):
+        abort(403)
+    settle(checkout)
+    if checkout.payment_status == 'paid' and checkout.status == 'complete':
+        return render_template('thank_you.html', masjid='MasjidBilal')
+    return 'Payment not confirmed. Please contact the masjid if you need help.', 409
+
+def start_checkout(date, quantity, donor):
+    if not STRIPE_ENABLED:
+        abort(503)
+    base = quantity * PRICE_PER_SLOT * 100
+    amount = ( (base + 30)*1000 + 970 ) // 971 if request.form.get('cover_fee') == 'yes' else base
+    token = uuid.uuid4().hex
+    ref = day_ref('MasjidBilal', date)
+    hold = dict(id=token, quantity=quantity, amount=amount, donor=donor, created=int(time.time()))
+    reserve(ref, quantity, hold=hold)
+    # Keep the hold if Stripe's response is uncertain; never release a possibly paid booking.
+    checkout = stripe.checkout.Session.create(
+        ui_mode='embedded', mode='payment', payment_method_types=['card'],
+        line_items=[dict(price_data=dict(currency='usd', unit_amount=amount, product_data=dict(name=f'Iftar sponsorship: {quantity} slot(s), {date}')), quantity=1)],
+        customer_email=donor['email'], metadata=dict(date=date, booking_id=token),
+        expires_at=int(time.time())+1860,
+        return_url=url_for('stripe_return', _external=True)+'?session_id={CHECKOUT_SESSION_ID}',
+        idempotency_key=token)
+    ref.child('holds').child(token).update({'session_id':checkout.id})
+    session['stripe_booking_id'] = token
+    return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"><script src="https://js.stripe.com/v3/"></script></head><body><main class="form-container"><h1>Complete your sponsorship</h1><p>Stripe test mode. No real charge.</p><div id="checkout"></div><p id="error" role="alert"></p></main><script>
+    (async()=>{try{const stripe=Stripe({{ key|tojson }});const checkout=await stripe.initEmbeddedCheckout({fetchClientSecret:async()=>{{ client_secret|tojson }}});checkout.mount('#checkout');}catch(e){document.getElementById('error').textContent='Unable to load checkout. Please contact the masjid.';}})();
+    </script></body></html>""", key=STRIPE_PUBLIC, client_secret=checkout.client_secret)
+
 @app.route('/book/<masjid>', methods=['POST'])
 def book(masjid):
-    import uuid
+    if masjid != 'MasjidBilal':
+        abort(404)
 
     # Retrieve form data
     date = request.form['date']
     year = date.split('-')[0]
-    quantity = int(request.form['quantity'])
+    try:
+        quantity = int(request.form['quantity'])
+    except (ValueError, KeyError):
+        abort(400)
     if not 1 <= quantity <= SLOTS_PER_DAY:
         return jsonify({"status": "error", "message": "Select between 1 and 20 slots."})
     name = request.form['name']
@@ -138,6 +279,18 @@ def book(masjid):
     except ValueError:
         return jsonify({"status": "error", "message": "Invalid date format."})
 
+    if not valid_date(date) or payment_method not in ('CreditCard','Zelle','Venmo','Cash','Check'):
+        abort(400)
+    donor = dict(name=name, phone=phone, email=email, payment_method=payment_method)
+    if payment_method == 'CreditCard':
+        try:
+            return start_checkout(date, quantity, donor)
+        except CapacityError:
+            return 'Not enough slots available.', 409
+        except stripe.StripeError:
+            app.logger.warning('Stripe checkout creation failed')
+            return 'Checkout could not be started. Contact the masjid.', 503
+
     # Upload payment proof to Firebase Storage
     proof_url = None
     if payment_proof:
@@ -146,76 +299,16 @@ def book(masjid):
             bucket = storage.bucket()
             blob = bucket.blob(unique_filename)
             blob.upload_from_file(payment_proof, content_type=payment_proof.content_type)
-            blob.make_public()  # Make the file publicly accessible (if needed)
-            proof_url = blob.public_url
+            # Keep new proof uploads private; admin access requires a later signed URL flow.
+            proof_url = None
         except Exception as e:
             return jsonify({"status": "error", "message": f"Failed to upload payment proof: {str(e)}"})
 
-    # Firebase reference for the selected date
-    ref = db.reference(f'bookings/{masjid}/{year}/{date}')
-    data = ref.get()
-
-    # Debugging: Log the data retrieved from Firebase
-    print("DEBUG: Data retrieved from Firebase:", data)
-
-    # Handle the initialization of data
-    if not data:
-        data = {"slots": {str(i): None for i in range(1, SLOTS_PER_DAY + 1)}, "slots_filled": 0, "slots_remaining": SLOTS_PER_DAY}
-        print("DEBUG: Data initialized because it was missing.")
-    elif isinstance(data.get("slots"), list):
-        # Convert slots from a list to a dictionary
-        print("DEBUG: Converting slots from list to dictionary.")
-        slots_dict = {str(index + 1): slot for index, slot in enumerate(data["slots"])}
-        for i in range(1, SLOTS_PER_DAY + 1):
-            slots_dict.setdefault(str(i), None)  # Add missing slots
-        data["slots"] = slots_dict
-    elif not isinstance(data.get("slots"), dict):
-        # Ensure the "slots" structure is valid
-        print("DEBUG: Validating and ensuring the slots structure.")
-        data["slots"] = {str(i): None for i in range(1, SLOTS_PER_DAY + 1)}
-        data["slots_filled"] = sum(1 for details in data["slots"].values() if details)
-        data["slots_remaining"] = SLOTS_PER_DAY - data["slots_filled"]
-
-    # Restore missing slot keys and expand existing 2027 bookings to the new capacity
-    for i in range(1, SLOTS_PER_DAY + 1):
-        data["slots"].setdefault(str(i), None)
-    data["slots_filled"] = sum(1 for details in data["slots"].values() if details)
-    data["slots_remaining"] = SLOTS_PER_DAY - data["slots_filled"]
-
-    # Debugging: Log slot availability
-    available_slots = [slot for slot, details in data["slots"].items() if details is None]
-    print(f"DEBUG: Available slots before booking: {available_slots}")
-
-    # Check if enough slots are available
-    if len(available_slots) < quantity:
-        return jsonify({"status": "error", "message": f"Only {len(available_slots)} slots are available."})
-
-    # Fill slots with donor details
-    for i in range(quantity):
-        next_slot = available_slots[i]
-        print(f"DEBUG: Booking slot {next_slot} for donor {name}.")
-        data["slots"][next_slot] = {
-            "name": name,
-            "phone": phone,
-            "email": email,
-            "payment_method": payment_method,
-            "payment_proof": proof_url
-        }
-
-    # Update slots filled and remaining
-    data["slots_filled"] += quantity
-    data["slots_remaining"] = SLOTS_PER_DAY - data["slots_filled"]
-
-    # Debugging: Log updated data
-    print("DEBUG: Updated data to save to Firebase:", data)
-
-    # Save updated data back to Firebase
+    donor.update(payment_proof=proof_url, payment_status='Unverified')
     try:
-        ref.set(data)  # Use set to save the updated data structure
-        print("DEBUG: Data successfully saved to Firebase.")
-    except Exception as e:
-        print(f"DEBUG: Failed to save data to Firebase: {str(e)}")
-        return jsonify({"status": "error", "message": f"Failed to save data to Firebase: {str(e)}"})
+        reserve(day_ref(masjid,date), quantity, donor=donor)
+    except CapacityError:
+        return 'Not enough slots available.', 409
 
     # Render thank you page
     return render_template('thank_you.html', masjid=masjid)
@@ -249,7 +342,7 @@ def admin_dashboard(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     year = "2027"  # Update dynamically if needed
-    ref = db.reference(f'bookings/{masjid}/{year}')
+    ref = db.reference(f'{BOOKINGS_ROOT}/{masjid}/{year}')
     dates_data = ref.get()
 
     date_summary = []
@@ -276,14 +369,14 @@ def date_details(masjid):
 
     # Firebase reference for the selected date
     year = date.split('-')[0]
-    ref = db.reference(f'bookings/{masjid}/{year}/{date}')
+    ref = db.reference(f'{BOOKINGS_ROOT}/{masjid}/{year}/{date}')
     data = ref.get()
 
     # Debugging output
-    print("Data received from Firebase:", data)
+
 
     # Ensure data exists and has the correct structure
-    if not data or "slots" not in data or not isinstance(data["slots"], list):
+    if not data or "slots" not in data :
         return render_template(
             'date_details.html',
             masjid=masjid,
@@ -294,7 +387,7 @@ def date_details(masjid):
 
     # Extract donor details from slots
     donors = []
-    for slot_number, details in enumerate(data["slots"], start=1):
+    for slot_number, details in slot_map(data).items():
         if details:  # Only process booked slots
             donors.append({
                 "slot": slot_number,
@@ -302,11 +395,13 @@ def date_details(masjid):
                 "phone": details.get("phone", "N/A"),
                 "email": details.get("email", "N/A"),
                 "payment_method": details.get("payment_method", "N/A"),
+                "payment_status": details.get("payment_status", "Unverified"),
+                "stripe_session": details.get("stripe_session", ""),
                 "payment_proof": details.get("payment_proof", None)  # Link to proof if available
             })
 
     # Debugging output
-    print("Processed donor data:", donors)
+
 
     # Render template with donor data
     return render_template('date_details.html', masjid=masjid, date=date, donors=donors)
@@ -323,7 +418,7 @@ def export_all_data(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     # Reference for all dates under the masjid
-    ref = db.reference(f'bookings/{masjid}/2027')
+    ref = db.reference(f'{BOOKINGS_ROOT}/{masjid}/2027')
     data = ref.get()
 
     if not data:
@@ -342,8 +437,8 @@ def export_all_data(masjid):
         summary_rows.append([date, slots_filled, slots_remaining, total_donated])
 
         # Add detailed data for each slot
-        if "slots" in details and isinstance(details["slots"], list):
-            for slot_number, slot_data in enumerate(details["slots"], start=1):
+        if "slots" in details:
+            for slot_number, slot_data in slot_map(details).items():
                 if slot_data:  # Only include booked slots
                     detailed_rows.append([
                         date,
@@ -400,5 +495,5 @@ def allowed_dates(masjid):
 
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=False)
 
