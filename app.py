@@ -83,8 +83,8 @@ def available_slots(masjid):
     try:
         # Validate the date
         booking_date = datetime.strptime(date, "%Y-%m-%d")
-        start_date = datetime(2025, 2, 28)
-        end_date = datetime(2025, 3, 29)
+        start_date = datetime(2027, 2, 8)
+        end_date = datetime(2027, 3, 9)
         valid_days = [4, 5, 6]  # Friday, Saturday, Sunday
 
         if not (start_date <= booking_date <= end_date) or booking_date.weekday() not in valid_days:
@@ -124,8 +124,8 @@ def book(masjid):
     payment_proof = request.files.get('payment-proof')
 
     # Validate date (ensure it's within the allowed range and days)
-    start_date = datetime(2025, 2, 28)
-    end_date = datetime(2025, 3, 29)
+    start_date = datetime(2027, 2, 8)
+    end_date = datetime(2027, 3, 9)
     valid_days = [4, 5, 6]  # Friday, Saturday, Sunday
 
     try:
@@ -239,7 +239,7 @@ def admin_dashboard(masjid):
     if not session.get('admin_logged_in') or session.get('masjid') != masjid:
         return redirect(f'/admin-login/{masjid}')
 
-    year = "2025"  # Update dynamically if needed
+    year = "2027"  # Update dynamically if needed
     ref = db.reference(f'bookings/{masjid}/{year}')
     dates_data = ref.get()
 
@@ -314,7 +314,7 @@ def export_all_data(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     # Reference for all dates under the masjid
-    ref = db.reference(f'bookings/{masjid}/2025')
+    ref = db.reference(f'bookings/{masjid}/2027')
     data = ref.get()
 
     if not data:
@@ -375,8 +375,8 @@ def export_all_data(masjid):
 @app.route('/allowed-dates/<masjid>', methods=['GET'])
 def allowed_dates(masjid):
     # Define the allowed date range and days
-    start_date = datetime(2025, 2, 28)
-    end_date = datetime(2025, 3, 29)
+    start_date = datetime(2027, 2, 8)
+    end_date = datetime(2027, 3, 9)
     valid_days = [4, 5, 6]  # Friday, Saturday, Sunday
 
     # Generate valid dates
