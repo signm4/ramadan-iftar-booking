@@ -7,15 +7,15 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body>
-    <div class="container">
-        <h1>Admin Dashboard - {{ masjid }}</h1>
+    <div class="container admin-container">
+        <p class="eyebrow">MASJID BILAL · RAMADAN 2027</p><h1>Admin Dashboard</h1>
 
         <!-- Export All Data -->
         <a href="/admin-dashboard/{{ masjid }}/export-all" class="button">Export All Data</a>
         <br><br>
 
         <!-- Date Summary Table -->
-        <table border="1">
+        <div class="table-wrap"><table>
             <thead>
                 <tr>
                     <th>Date</th>
@@ -38,7 +38,7 @@
                 </tr>
                 {% endfor %}
             </tbody>
-        </table>
+        </table></div>
 
         <br>
         <a href="/admin-logout" class="button">Logout</a>
