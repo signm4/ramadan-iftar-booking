@@ -97,10 +97,10 @@ def available_slots(masjid):
     ref = db.reference(f'bookings/{masjid}/{year}/{date}')
     data = ref.get()
 
-    # If the date doesn't exist, default to 8 available slots
-    available_slots = 8
+    # If the date doesn't exist, default to the daily capacity
+    available_slots = SLOTS_PER_DAY
     if data:
-        available_slots = data.get('slots_remaining', 8)
+        available_slots = max(0, SLOTS_PER_DAY - data.get('slots_filled', 0))
 
     return jsonify({"status": "success", "available_slots": available_slots})
 
@@ -109,6 +109,7 @@ from firebase_admin import storage
 import uuid
 
 PRICE_PER_SLOT = 250
+SLOTS_PER_DAY = 20
 @app.route('/book/<masjid>', methods=['POST'])
 def book(masjid):
     import uuid
@@ -117,6 +118,8 @@ def book(masjid):
     date = request.form['date']
     year = date.split('-')[0]
     quantity = int(request.form['quantity'])
+    if not 1 <= quantity <= SLOTS_PER_DAY:
+        return jsonify({"status": "error", "message": "Select between 1 and 20 slots."})
     name = request.form['name']
     phone = request.form['phone']
     email = request.form['email']
@@ -157,21 +160,27 @@ def book(masjid):
 
     # Handle the initialization of data
     if not data:
-        data = {"slots": {str(i): None for i in range(1, 9)}, "slots_filled": 0, "slots_remaining": 8}
+        data = {"slots": {str(i): None for i in range(1, SLOTS_PER_DAY + 1)}, "slots_filled": 0, "slots_remaining": SLOTS_PER_DAY}
         print("DEBUG: Data initialized because it was missing.")
     elif isinstance(data.get("slots"), list):
         # Convert slots from a list to a dictionary
         print("DEBUG: Converting slots from list to dictionary.")
         slots_dict = {str(index + 1): slot for index, slot in enumerate(data["slots"])}
-        for i in range(1, 9):
+        for i in range(1, SLOTS_PER_DAY + 1):
             slots_dict.setdefault(str(i), None)  # Add missing slots
         data["slots"] = slots_dict
     elif not isinstance(data.get("slots"), dict):
         # Ensure the "slots" structure is valid
         print("DEBUG: Validating and ensuring the slots structure.")
-        data["slots"] = {str(i): None for i in range(1, 9)}
+        data["slots"] = {str(i): None for i in range(1, SLOTS_PER_DAY + 1)}
         data["slots_filled"] = sum(1 for details in data["slots"].values() if details)
-        data["slots_remaining"] = 8 - data["slots_filled"]
+        data["slots_remaining"] = SLOTS_PER_DAY - data["slots_filled"]
+
+    # Restore missing slot keys and expand existing 2027 bookings to the new capacity
+    for i in range(1, SLOTS_PER_DAY + 1):
+        data["slots"].setdefault(str(i), None)
+    data["slots_filled"] = sum(1 for details in data["slots"].values() if details)
+    data["slots_remaining"] = SLOTS_PER_DAY - data["slots_filled"]
 
     # Debugging: Log slot availability
     available_slots = [slot for slot, details in data["slots"].items() if details is None]
@@ -195,7 +204,7 @@ def book(masjid):
 
     # Update slots filled and remaining
     data["slots_filled"] += quantity
-    data["slots_remaining"] = 8 - data["slots_filled"]
+    data["slots_remaining"] = SLOTS_PER_DAY - data["slots_filled"]
 
     # Debugging: Log updated data
     print("DEBUG: Updated data to save to Firebase:", data)
@@ -249,7 +258,7 @@ def admin_dashboard(masjid):
             date_summary.append({
                 "date": date,
                 "slots_filled": data["slots_filled"],
-                "slots_remaining": data["slots_remaining"],
+                "slots_remaining": max(0, SLOTS_PER_DAY - data["slots_filled"]),
                 "total_donated": data["slots_filled"] * 250
             })
 
@@ -326,7 +335,7 @@ def export_all_data(masjid):
 
     for date, details in data.items():
         slots_filled = details.get("slots_filled", 0)
-        slots_remaining = details.get("slots_remaining", 8)
+        slots_remaining = max(0, SLOTS_PER_DAY - slots_filled)
         total_donated = slots_filled * 250  # Assuming $250 per slot
 
         # Add to summary CSV
