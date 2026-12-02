@@ -8,16 +8,14 @@
 </head>
 <body>
     <div class="container">
-        <h1>Admin Login - {{ masjid }}</h1>
-        <form action="/admin-login/{{ masjid }}" method="POST">
+        <p class="eyebrow">MASJID BILAL</p><h1>Admin Login</h1>
+        <form class="login-form" action="/admin-login/{{ masjid }}" method="POST">
             <label for="username">Username:</label>
             <input type="text" id="username" name="username" required>
-            <br>
             <label for="password">Password:</label>
             <input type="password" id="password" name="password" required>
-            <br>
             {% if error %}
-            <p style="color: red;">{{ error }}</p>
+            <p class="error">{{ error }}</p>
             {% endif %}
             <button type="submit" class="button">Login</button>
         </form>
