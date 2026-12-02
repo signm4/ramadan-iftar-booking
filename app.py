@@ -236,7 +236,7 @@ def start_checkout(date, quantity, donor):
     # Release only definitively rejected requests; retain uncertain payments.
     try:
         checkout = stripe.checkout.Session.create(
-            ui_mode='embedded', mode='payment', payment_method_types=['card'],
+            ui_mode='embedded', mode='payment',
             line_items=[dict(price_data=dict(currency='usd', unit_amount=amount, product_data=dict(name=f'Iftar sponsorship: {quantity} slot(s), {date}')), quantity=1)],
             customer_email=donor['email'], metadata=dict(date=date, booking_id=token),
             expires_at=int(time.time())+3600,
