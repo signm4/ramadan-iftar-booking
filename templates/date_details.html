@@ -4,13 +4,13 @@
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Slot Details - {{ masjid }} - {{ date }}</title>
-        <link rel="stylesheet" href="{{ url_for('static', filename='date_details.css') }}">
-        <p style="background-image: url('mainLogo.jpg');"></p>
+        <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
     </head>
+<body><main class="container admin-container">
     <h1>Slot Details for {{ masjid }} on {{ date }}</h1>
 
     {% if donors %}
-    <table>
+    <div class="table-wrap"><table>
         <thead>
             <tr>
                 <th>Slot</th>
@@ -39,11 +39,11 @@
             </tr>
             {% endfor %}
         </tbody>
-    </table>
+    </table></div>
     {% else %}
     <p>{{ message }}</p>
     {% endif %}
 
     <a href="/admin-dashboard/{{ masjid }}">Back to Dashboard</a>
-</body>
+</main></body>
 </html>
