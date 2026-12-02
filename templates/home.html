@@ -4,14 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Book Iftar - Choose Your Masjid</title>
-    <link rel="stylesheet" href="static/styles.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body>
     <div class="container">
         <header class="header">
             <img src="{{ url_for('static', filename='mainLogo.jpg') }}" alt="Main Logo" class="logo" height="200px">
-            <h1>Welcome to BookIftar.com</h1>
-            <p>Make your Ramadan more rewarding by sponsoring an Iftar at your local masjid.</p>
+            <p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1>
+            <p>Support your community by sponsoring an Iftar meal this Ramadan.</p>
         </header>
         <div class="choose-masjid">
             <h2>Choose Your Masjid</h2>
