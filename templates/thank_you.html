@@ -17,11 +17,11 @@
 
         <div class="thank-you-message">
             <p>Your booking has been successfully submitted!</p>
-            <p>We truly appreciate your contribution to sponsoring Iftar & Dinner at Masjid Bilal. JazakAllah Khair!</p>
+            <p>We truly appreciate your contribution to sponsoring Iftar & Dinner at {{ mosques[masjid].short if masjid in mosques else 'Book Iftar' }}. JazakAllah Khair!</p>
         </div>
         <div class="thank-you-actions">
             <a href="/" class="button">Go Back to Home</a>
-            <a href="https://www.masjidbilaltx.org" target="_blank" rel="noopener noreferrer" class="button">Visit Masjid Bilal</a>
+            <a href="https://www.masjidbilaltx.org" target="_blank" rel="noopener noreferrer" class="button">Visit {{ mosques[masjid].short if masjid in mosques else 'Book Iftar' }}</a>
         </div>
     </div>
 </body>
