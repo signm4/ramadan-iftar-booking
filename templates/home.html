@@ -10,7 +10,7 @@
     <div class="container">
         <header class="header">
             <img src="{{ url_for('static', filename='mainLogo.jpg') }}" alt="Main Logo" class="logo" height="200px">
-            <p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1>
+            <p class="eyebrow">RAMADAN 2027</p><h1>Book Iftar</h1><h2>Sponsor an Iftar</h2>
             <p>Support your community by sponsoring an Iftar meal this Ramadan.</p>
         </header>
         <div class="choose-masjid">
@@ -18,13 +18,13 @@
             <form action="/select-masjid" method="GET">
                 <select id="masjid" name="masjid" required>
                     <option value="" disabled selected>Select Your Masjid</option>
-                    <option value="MasjidBilal">Islamic Center of Hays County (Masjid Bilal)</option>
+                    {% for key, mosque in mosques.items() %}<option value="{{ key }}">{{ mosque.name }}{% if key == "MasjidBilal" %} (Masjid Bilal){% else %} (Test){% endif %}</option>{% endfor %}
                 </select>
-                <br>
+
                 <button type="submit" class="button">Continue</button>
             </form>
         </div>
-        <footer class="footer">
+        <footer class="footer"><p><a href="{{ url_for('company_login') }}">Book Iftar company admin</a></p>
             <p>&copy; 2027 BookIftar.com. All rights reserved.</p>
         </footer>
     </div>
