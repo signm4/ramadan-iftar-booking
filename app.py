@@ -2,6 +2,7 @@ from flask import Flask, request, render_template, jsonify, redirect, url_for, s
 from datetime import datetime, timedelta
 import os, csv, io, time, secrets
 import smtplib
+from urllib.parse import urlsplit
 from email.errors import HeaderParseError
 from flask import abort, render_template_string
 import zipfile
@@ -12,12 +13,16 @@ from dotenv import load_dotenv
 from application_email import decline_mail_settings, send_decline_email
 from supabase_booking import AdminAuthenticationError, BookingConfigurationError, CapacityError, StagingBookings, StagingDatabaseError
 
-# Load environment variables
-load_dotenv()
+# Render injects settings through its runtime environment.
+on_render = os.getenv('RENDER') == 'true'
+if not on_render:
+    load_dotenv()
 
 # The isolated staging mode cannot initialize Firebase or Stripe.
 staging_bookings = None
 backend = os.getenv('IFTAR_BACKEND', 'firebase')
+if on_render and backend != 'supabase-staging':
+    raise RuntimeError('Render is configured only for the Book Iftar staging backend.')
 if backend == 'supabase-staging':
     staging_bookings = StagingBookings(os.getenv('SUPABASE_URL', ''), os.getenv('SUPABASE_SECRET_KEY', ''),
                                        os.getenv('SUPABASE_PUBLISHABLE_KEY', ''))
@@ -40,11 +45,29 @@ else:
 app = Flask(__name__, static_folder='static')
 app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
 
+staging_public_url = (os.getenv('APP_PUBLIC_URL') or os.getenv('RENDER_EXTERNAL_URL') or '').rstrip('/')
+staging_access_password = os.getenv('STAGING_ACCESS_PASSWORD', '')
+if staging_bookings and (on_render or staging_public_url):
+    origin = urlsplit(staging_public_url)
+    if (origin.scheme != 'https' or not origin.hostname or origin.username is not None
+            or origin.path or origin.query or origin.fragment):
+        raise RuntimeError('Hosted staging requires an HTTPS public origin.')
+    if len(staging_access_password) < 20 or len(os.getenv('FLASK_SECRET_KEY', '')) < 32:
+        raise RuntimeError('Hosted staging requires strong access and session secrets.')
+    app.config.update(SESSION_COOKIE_SECURE=True, SESSION_COOKIE_SAMESITE='Lax')
+elif staging_bookings:
+    staging_public_url = 'http://127.0.0.1:5051'
+
+
+@app.get('/healthz')
+def healthz():
+    return '', 204
+
 
 @app.before_request
 def limit_staging_to_booking_flow():
     if staging_bookings and request.endpoint not in {
-        'home', 'select_masjid', 'masjid_form', 'available_slots',
+        'healthz', 'home', 'select_masjid', 'masjid_form', 'available_slots',
         'allowed_dates', 'book', 'thank_you', 'static', 'admin_login',
         'admin_logout', 'admin_dashboard', 'date_details', 'export_all_data',
         'stripe_webhook', 'stripe_return', 'register_mosque', 'company_login',
@@ -52,6 +75,15 @@ def limit_staging_to_booking_flow():
         'mosque_settings', 'mosque_booking_state', 'application_review_page', 'edit_application', 'retry_decline_email',
     }:
         abort(404)
+    if (staging_bookings and app.config['SESSION_COOKIE_SECURE']
+            and request.endpoint not in {'healthz', 'stripe_webhook'}):
+        auth = request.authorization
+        if (not auth or auth.type != 'basic' or auth.username != 'staging'
+                or not secrets.compare_digest((auth.password or '').encode(), staging_access_password.encode())):
+            return 'Sign in to Book Iftar staging.', 401, {
+                'WWW-Authenticate': 'Basic realm="Book Iftar staging", charset="UTF-8"',
+                'Cache-Control': 'no-store',
+            }
 
 
 @app.errorhandler(BookingConfigurationError)
@@ -496,8 +528,8 @@ def start_staging_checkout(masjid, date, quantity, donor, amount):
             ), quantity=1)],
             metadata=dict(date=date, booking_id=booking_id, masjid=masjid, environment='book-iftar-staging'),
             expires_at=int(time.time()) + 3600,
-            success_url='http://127.0.0.1:5051/stripe-return?session_id={CHECKOUT_SESSION_ID}',
-            cancel_url='http://127.0.0.1:5051' + url_for('masjid_form', masjid=masjid),
+            success_url=staging_public_url + '/stripe-return?session_id={CHECKOUT_SESSION_ID}',
+            cancel_url=staging_public_url + url_for('masjid_form', masjid=masjid),
             idempotency_key=booking_id,
         )
     except stripe.StripeError as error:

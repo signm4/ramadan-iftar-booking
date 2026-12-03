@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: book-iftar-staging
+    runtime: python
+    branch: supabase-migration
+    plan: starter
+    region: ohio
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    buildCommand: pip install -r requirements-staging.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 app:app
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: '3.12.12'
+      - key: IFTAR_BACKEND
+        value: supabase-staging
+      - key: SUPABASE_URL
+        value: https://yuxtqktswknbzzetugmw.supabase.co
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: STAGING_COMPANY_ADMIN_PASS
+        sync: false
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: STAGING_ACCESS_PASSWORD
+        generateValue: true
