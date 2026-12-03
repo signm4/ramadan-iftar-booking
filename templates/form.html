@@ -6,15 +6,15 @@
     <title>Book Iftar - {{ masjid }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
-<body>
+<body class="{{ mosque.theme }}">
     <!-- Header Section -->
-    <header class="site-header"><div class="brand">Islamic Center of Hays County<small>Masjid Bilal</small></div><a href="/admin-login/{{ masjid }}">Admin Login</a></header>
+    <header class="site-header"><div class="brand"><a href="/">Book Iftar</a><small>{{ mosque.short }} · Ramadan 2027</small></div><a href="/admin-login/{{ masjid }}">Admin Login</a></header>
 
     <!-- Form Section -->
     <div class="form-container">
         <!-- Masjid Logo -->
         <div class="masjid-logo-container">
-            <img src="{{ url_for('static', filename=masjid ~ '_logo.jpg') }}" alt="{{ masjid }} Logo" class="masjid-logo">
+            {% if mosque.logo %}<img src="{{ url_for('static', filename=mosque.logo) }}" alt="{{ mosque.short }} Logo" class="masjid-logo">{% endif %}<h2>{{ mosque.name }}</h2><p>{{ mosque.city }}{% if masjid == "SanMarcos" %} · Test mosque{% endif %}</p>
         </div>
 
         <div class="intro"><p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1><p>Support our community by sponsoring an Iftar meal this Ramadan.</p></div><div class="sponsor-summary"><div><strong>$250</strong><span>Per sponsorship slot</span></div><div><strong>$5,000</strong><span>Full Iftar sponsorship</span></div></div><h2>Book your sponsorship</h2>
@@ -42,11 +42,11 @@
             <label for="payment-method">Payment Method:</label>
             <select id="payment-method" name="payment_method" required>
                 <option value="" disabled selected>Select Payment Method</option>
-                <option value="Zelle">Zelle</option>
-                <option value="Venmo">Venmo</option>
+                {% if masjid == "MasjidBilal" %}<option value="Zelle">Zelle</option>
+                <option value="Venmo">Venmo</option>{% endif %}
                 {% if stripe_enabled %}<option value="CreditCard">Card, Apple Pay or Google Pay (test)</option>{% endif %}
-                <option value="Cash">Cash</option>
-                <option value="Check">Check</option>
+                {% if masjid == "MasjidBilal" %}<option value="Cash">Cash</option>
+                <option value="Check">Check</option>{% endif %}
             </select>
 
             <div id="payment-instructions" style="display: none; margin-top: 10px;">
@@ -62,7 +62,7 @@
         </form>
     </div>
 
-<footer class="site-footer"><p>Islamic Center of Hays County · Kyle, Texas</p><p>Powered by BookIftar.com</p></footer>
+<footer class="site-footer"><p>{{ mosque.name }} · {{ mosque.city }}</p><p>Powered by BookIftar.com</p></footer>
 <script>
 const quantity = document.getElementById('quantity');
 const method = document.getElementById('payment-method');
@@ -71,8 +71,8 @@ const proof = document.getElementById('payment-proof');
 const date = document.getElementById('date');
 const link = document.getElementById('payment-link');
 const instructions = {
-    Zelle: 'Send your payment to donate@masjidbilaltx.org.',
-    Venmo: 'Send your payment to @ichc-masjidbilal.',
+    Zelle: {{ ('Send your payment to donate@masjidbilaltx.org.' if masjid == 'MasjidBilal' else '')|tojson }},
+    Venmo: {{ ('Send your payment to @ichc-masjidbilal.' if masjid == 'MasjidBilal' else '')|tojson }},
     CreditCard: 'Continue to secure Stripe test checkout. No real charge.',
     Cash: 'Please provide cash directly to the masjid.',
     Check: 'Please deliver your check to the masjid.'
@@ -91,7 +91,7 @@ function refresh() {
     document.getElementById('payment-instructions').style.display = method.value ? 'block' : 'none';
     document.getElementById('payment-details').textContent = instructions[method.value] || '';
     link.style.display = method.value === 'Venmo' ? 'inline-block' : 'none';
-    link.href = 'https://venmo.com/u/ichc-masjidbilal';
+    link.href = {{ ("https://venmo.com/u/ichc-masjidbilal" if masjid == "MasjidBilal" else "#")|tojson }};
     link.rel = 'noopener noreferrer';
 }
 quantity.addEventListener('change', refresh);
