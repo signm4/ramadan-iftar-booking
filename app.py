@@ -70,7 +70,7 @@ def company_login():
 def company_dashboard():
     if session.get('role') != 'company':
         return redirect(url_for('company_login'))
-    return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"></head><body><main class="container"><h1>Book Iftar</h1><h2>Company administration</h2>{% for key, mosque in mosques.items() %}<p><a class="button" href="{{ url_for('admin_dashboard',masjid=key) }}">{{ mosque.name }}</a></p>{% endfor %}<a href="{{ url_for('admin_logout') }}">Logout</a></main></body></html>""")
+    return render_template('company_dashboard.html', applications=db.reference('mosque_applications').get() or {}, configurations=db.reference('mosque_configurations').get() or {}, csrf=login_token())
 
 # Ensure upload directory exists
 UPLOAD_FOLDER = 'static/uploads'
@@ -561,6 +561,121 @@ def allowed_dates(masjid):
 
     return jsonify({"status": "success", "dates": dates})
 
+
+
+# Mosque onboarding: private applications and inactive configurations.
+def company_required():
+    if session.get('role') != 'company':
+        abort(403)
+
+def onboarding_csrf():
+    if not secrets.compare_digest(request.form.get('csrf',''), session.get('login_csrf') or secrets.token_hex(32)):
+        abort(400)
+
+def mosque_application():
+    fields = ('name','address','city','state','zip','country','website','representative','position','email','phone','theme','notes')
+    data = {k: request.form.get(k,'').strip()[:1000] for k in fields}
+    if not all(data[k] for k in ('name','address','city','representative','email','phone')) or '@' not in data['email']:
+        abort(400)
+    try:
+        data['price'] = int(request.form.get('price','250'))
+        data['capacity'] = int(request.form.get('capacity','20'))
+        if not 1 <= data['price'] <= 100000 or not 1 <= data['capacity'] <= 500:
+            abort(400)
+        data['start'] = request.form.get('start','2027-02-08')
+        data['end'] = request.form.get('end','2027-03-09')
+        start, end = [datetime.strptime(data[k],'%Y-%m-%d') for k in ('start','end')]
+        if start > end or (end-start).days > 366:
+            abort(400)
+        data['days'] = [int(x) for x in request.form.getlist('days')]
+        if not data['days'] or any(x not in range(7) for x in data['days']):
+            abort(400)
+    except ValueError:
+        abort(400)
+    return data
+
+@app.route('/register-mosque', methods=['GET','POST'])
+def register_mosque():
+    if request.method == 'GET':
+        return render_template('mosque_registration.html', csrf=login_token(), company=False)
+    onboarding_csrf()
+    if request.form.get('authorized') != 'yes':
+        abort(400)
+    data = mosque_application()
+    key = uuid.uuid4().hex
+    uploads = []
+    files = request.files.getlist('pictures')
+    if len(files) > 5:
+        abort(400)
+    for f in files:
+        if not f.filename:
+            continue
+        raw = f.read(5*1024*1024+1)
+        if len(raw)>5*1024*1024:
+            abort(413)
+        if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+            mime = 'image/png'
+        elif raw.startswith(b'\xff\xd8\xff'):
+            mime = 'image/jpeg'
+        else:
+            abort(400)
+        path = 'mosque_applications/'+key+'/'+uuid.uuid4().hex
+        storage.bucket().blob(path).upload_from_string(raw,content_type=mime)
+        uploads.append(path)
+    data.update(status='pending', created=int(time.time()), pictures=uploads)
+    db.reference('mosque_applications/'+key).set(data)
+    return render_template('mosque_registration.html', submitted=True)
+
+@app.get('/company/application/<key>/picture/<int:index>')
+def application_picture(key,index):
+    company_required()
+    data = db.reference('mosque_applications/'+key).get() or {}
+    paths = data.get('pictures') or []
+    if not 0 <= index < len(paths):
+        abort(404)
+    blob = storage.bucket().blob(paths[index])
+    blob.reload()
+    return send_file(io.BytesIO(blob.download_as_bytes()),mimetype=blob.content_type,as_attachment=True,download_name='mosque-picture.'+('png' if blob.content_type=='image/png' else 'jpg'))
+
+@app.route('/company/add-mosque', methods=['GET','POST'])
+def add_mosque():
+    company_required()
+    if request.method == 'GET':
+        return render_template('mosque_registration.html',csrf=login_token(),company=True)
+    onboarding_csrf()
+    data = mosque_application()
+    data.update(status='inactive', payment_verified=False)
+    db.reference('mosque_configurations').push(data)
+    return redirect(url_for('company_dashboard'))
+
+@app.post('/company/application/<key>/<decision>')
+def review_application(key,decision):
+    company_required()
+    onboarding_csrf()
+    if decision not in ('approve','reject'):
+        abort(400)
+    ref = db.reference('mosque_applications/'+key)
+    data = ref.get()
+    if not data or data.get('status') != 'pending':
+        abort(409)
+    if decision == 'approve':
+        db.reference('mosque_configurations/'+key).set(dict(data,status='inactive',payment_verified=False))
+    ref.update({'status':'approved' if decision=='approve' else 'rejected'})
+    return redirect(url_for('company_dashboard'))
+
+@app.route('/company/mosque/<key>/settings',methods=['GET','POST'])
+def mosque_settings(key):
+    company_required()
+    ref = db.reference('mosque_configurations/'+key)
+    data = ref.get()
+    if not data:
+        abort(404)
+    if request.method == 'POST':
+        onboarding_csrf()
+        updated = mosque_application()
+        ref.update(updated)
+        return redirect(url_for('company_dashboard'))
+    return render_template('mosque_registration.html',csrf=login_token(),company=True,data=data)
 
 if __name__ == '__main__':
     app.run(debug=False)
