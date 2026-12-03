@@ -7,8 +7,8 @@
     <p>{{ mosque.settings.city|default('') }}{% if mosque.settings.city %} · {% endif %}{{ 'Bookings open' if mosque.active else 'Bookings closed' }}</p>
     {% if mosque.settings.capacity %}
     <p>{{ mosque.settings.capacity }} slots per day · ${{ mosque.settings.price }} per slot · {{ mosque.settings.start }} to {{ mosque.settings.end }}</p>
-    {% if not mosque.active %}<a href="{{ url_for('mosque_settings', key=mosque.id) }}">Edit settings</a>{% endif %}
     {% endif %}
+    <a href="{{ url_for('mosque_settings', key=mosque.id) }}">Edit settings</a>
     <form method="post" action="{{ url_for('mosque_booking_state', key=mosque.id) }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit" name="booking_state" value="{{ 'closed' if mosque.active else 'open' }}">

@@ -50,7 +50,7 @@ body.landing { background:#f8f7f2; min-height:100vh; display:flex; flex-directio
 <select id="masjid" name="masjid" required>
 <option value="" disabled selected>Choose your mosque</option>
 {% for key, mosque in mosques.items() %}
-<option value="{{ key }}">{{ mosque.name }}{% if key == 'MasjidBilal' %} (Masjid Bilal){% elif key == 'SanMarcos' %} (Test){% endif %}</option>
+<option value="{{ key }}">{{ mosque.name }}{% if key == 'MasjidBilal' and 'Masjid Bilal' not in mosque.name %} (Masjid Bilal){% elif key == 'SanMarcos' %} (Test){% endif %}</option>
 {% endfor %}
 </select>
 <button type="submit">Continue <span aria-hidden="true">&rarr;</span></button>

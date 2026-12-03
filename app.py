@@ -126,7 +126,8 @@ def mosque_branding(row):
     default = dict(name=row['name'], short=row['name'], city=settings.get('city', ''),
                    logo=None, theme='bilal')
     mosque = MOSQUES.get(slug, default)
-    return dict(mosque, price=settings.get('price', PRICE_PER_SLOT),
+    return dict(mosque, name=row['name'], city=settings.get('city') or mosque['city'],
+                price=settings.get('price', PRICE_PER_SLOT),
                 capacity=settings.get('capacity', SLOTS_PER_DAY),
                 start=settings.get('start', '2027-02-08'),
                 end=settings.get('end', '2027-03-09'))
@@ -844,27 +845,47 @@ def onboarding_csrf():
     if not secrets.compare_digest(request.form.get('csrf',''), session.get('login_csrf') or secrets.token_hex(32)):
         abort(400)
 
-def mosque_application():
-    fields = ('name','address','city','state','zip','country','website','representative','position','email','phone','theme','notes')
-    data = {k: request.form.get(k,'').strip()[:1000] for k in fields}
-    if not all(data[k] for k in ('name','address','city','representative','email','phone')) or '@' not in data['email']:
-        abort(400)
-    try:
-        data['price'] = int(request.form.get('price','250'))
-        data['capacity'] = int(request.form.get('capacity','20'))
-        if not 1 <= data['price'] <= 100000 or not 1 <= data['capacity'] <= 500:
-            abort(400)
-        data['start'] = request.form.get('start','2027-02-08')
-        data['end'] = request.form.get('end','2027-03-09')
-        start, end = [datetime.strptime(data[k],'%Y-%m-%d') for k in ('start','end')]
-        if start > end or (end-start).days > 366:
-            abort(400)
-        data['days'] = [int(x) for x in request.form.getlist('days')]
-        if not data['days'] or any(x not in range(7) for x in data['days']):
-            abort(400)
-    except ValueError:
+MOSQUE_FIELDS = ('name', 'address', 'city', 'state', 'zip', 'country', 'website',
+                 'representative', 'position', 'email', 'phone', 'theme', 'notes')
+
+
+def mosque_details(required_fields):
+    data = {key: request.form.get(key, '').strip()[:1000] for key in MOSQUE_FIELDS}
+    if (not all(data[key] for key in required_fields)
+            or (data['email'] and '@' not in data['email'])):
         abort(400)
     return data
+
+
+def sponsorship_price():
+    try:
+        price = int(request.form.get('price', '250'))
+    except ValueError:
+        abort(400)
+    if not 1 <= price <= 100000:
+        abort(400)
+    return price
+
+
+def booking_schedule():
+    try:
+        capacity = int(request.form.get('capacity', '20'))
+        first_day = request.form.get('start', '2027-02-08')
+        last_day = request.form.get('end', '2027-03-09')
+        start, end = [datetime.strptime(day, '%Y-%m-%d') for day in (first_day, last_day)]
+        days = [int(day) for day in request.form.getlist('days')]
+    except ValueError:
+        abort(400)
+    if (not 1 <= capacity <= 500 or not 0 <= (end - start).days <= 366
+            or not days or any(day not in range(7) for day in days)):
+        abort(400)
+    return dict(capacity=capacity, start=first_day, end=last_day, days=days)
+
+
+def mosque_application():
+    return dict(mosque_details(('name', 'address', 'city', 'representative', 'email', 'phone')),
+                price=sponsorship_price(), **booking_schedule())
+
 
 @app.route('/register-mosque', methods=['GET','POST'])
 def register_mosque():
@@ -1062,16 +1083,35 @@ def mosque_settings(key):
     company_required()
     if staging_bookings:
         key = staging_uuid(key)
-        data = staging_bookings.configuration(key)
-        if not data:
+        mosque = staging_bookings.configuration(key)
+        if not mosque:
             abort(404)
+        settings = mosque['settings']
         if request.method == 'POST':
             onboarding_csrf()
-            data.update(mosque_application())
-            if not staging_bookings.save_configuration(data['name'], data, key):
-                abort(409)
+            updates = mosque_details(('name', 'city'))
+            if not mosque['active']:
+                updates['price'] = sponsorship_price()
+                if 'capacity' in settings or request.form.get('replace_schedule') == 'yes':
+                    updates.update(booking_schedule())
+            if not staging_bookings.save_configuration(
+                updates['name'], dict(settings, **updates), key, active=mosque['active'],
+            ):
+                abort(409, 'The booking status changed. Open settings again before saving.')
+            flash('Mosque settings saved.')
             return redirect(url_for('company_dashboard'))
-        return render_template('mosque_registration.html', csrf=login_token(), company=True, data=data)
+        dates = staging_bookings.configuration_days(key)
+        defaults = mosque_branding(mosque)
+        if dates:
+            defaults.update(
+                start=dates[0]['booking_date'], end=dates[-1]['booking_date'],
+                capacity=max(day['capacity'] for day in dates),
+                days=sorted({datetime.fromisoformat(day['booking_date']).weekday() for day in dates}),
+            )
+        details = dict(defaults, **settings)
+        details['name'] = mosque['name']
+        return render_template('mosque_settings.html', csrf=login_token(), mosque=mosque,
+                               data=details, booking_days=dates, fields=MOSQUE_FIELDS)
     ref = db.reference('mosque_configurations/'+key)
     data = ref.get()
     if not data:

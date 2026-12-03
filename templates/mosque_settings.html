@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ mosque.name }} settings | Book Iftar</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+<main class="form-container">
+    <a href="{{ url_for('company_dashboard') }}">Back to company dashboard</a>
+    <h1>{{ mosque.name }} settings</h1>
+    <p>{{ 'Bookings open' if mosque.active else 'Bookings closed' }}</p>
+
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <h2>Mosque details</h2>
+        {% set labels = {
+            'name': 'Official mosque name', 'address': 'Street address', 'city': 'City',
+            'state': 'State', 'zip': 'ZIP code', 'country': 'Country', 'website': 'Website',
+            'representative': 'Representative name', 'position': 'Representative position',
+            'email': 'Contact email', 'phone': 'Contact phone', 'theme': 'Preferred color',
+            'notes': 'Additional information'
+        } %}
+        {% for key in fields %}
+        <label for="{{ key }}">{{ labels[key] }}</label>
+        {% if key == 'notes' %}
+        <textarea id="{{ key }}" name="{{ key }}" maxlength="1000">{{ data.get(key, '') }}</textarea>
+        {% else %}
+        <input id="{{ key }}" name="{{ key }}" value="{{ data.get(key, '') }}" maxlength="1000"
+               type="{{ 'email' if key == 'email' else 'text' }}" {% if key in ['name', 'city'] %}required{% endif %}>
+        {% endif %}
+        {% endfor %}
+
+        <h2>Price and schedule</h2>
+        {% if mosque.active %}
+        <p>Close bookings from the dashboard to change the price, dates, or capacity.</p>
+        <p>${{ data.price }} per slot</p>
+        {% else %}
+        <label for="price">Price per slot ($)</label>
+        <input id="price" name="price" type="number" min="1" max="100000" value="{{ data.price }}" required>
+        {% if not mosque.settings.capacity %}
+        <label>
+            <input type="checkbox" name="replace_schedule" value="yes">
+            Replace the saved dates with a recurring schedule
+        </label>
+        <p>Leave this unchecked to keep the existing dates and capacities.</p>
+        {% endif %}
+        <label for="capacity">Slots per day</label>
+        <input id="capacity" name="capacity" type="number" min="1" max="500" value="{{ data.capacity }}" required>
+        <label for="start">First date</label>
+        <input id="start" name="start" type="date" value="{{ data.start }}" required>
+        <label for="end">Last date</label>
+        <input id="end" name="end" type="date" value="{{ data.end }}" required>
+        <fieldset>
+            <legend>Available weekdays</legend>
+            {% for day in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] %}
+            <label><input type="checkbox" name="days" value="{{ loop.index0 }}"
+                          {% if loop.index0 in data.get('days', [4,5,6]) %}checked{% endif %}> {{ day }}</label>
+            {% endfor %}
+        </fieldset>
+        {% endif %}
+        {% if booking_days %}
+        <details>
+            <summary>Saved booking dates</summary>
+            <ul>{% for day in booking_days %}<li>{{ day.booking_date }} · {{ day.capacity }} slots</li>{% endfor %}</ul>
+        </details>
+        {% endif %}
+        <button type="submit">Save settings</button>
+    </form>
+</main>
+</body>
+</html>

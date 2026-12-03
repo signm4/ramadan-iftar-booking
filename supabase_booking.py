@@ -174,17 +174,23 @@ class StagingBookings:
 
     def configuration(self, mosque_id):
         rows = self._request("mosques", params={
-            "select": "settings", "id": "eq." + mosque_id, "active": "eq.false",
+            "select": "id,slug,name,settings,active", "id": "eq." + mosque_id,
         })
-        return rows[0]["settings"] if rows else {}
+        return rows[0] if rows else None
 
-    def save_configuration(self, name, settings, mosque_id=None):
+    def configuration_days(self, mosque_id):
+        return self._request("booking_days", params={
+            "select": "booking_date,capacity", "mosque_id": "eq." + mosque_id,
+            "bookable": "eq.true", "order": "booking_date",
+        })
+
+    def save_configuration(self, name, settings, mosque_id=None, *, active=False):
         payload = {"name": name, "settings": settings}
         if mosque_id is None:
             payload["slug"] = "mosque-" + str(uuid4())
             self._request("mosques", payload=payload)
         else:
-            return bool(self._request("mosques", params={"id": "eq." + mosque_id, "active": "eq.false"},
+            return bool(self._request("mosques", params={"id": "eq." + mosque_id, "active": "eq." + str(active).lower()},
                                       payload=payload, method="PATCH", returning=True))
 
     def application_record(self, application_id):
