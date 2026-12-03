@@ -9,7 +9,7 @@
 <body>
     <div class="container">
         <header class="header">
-            <img src="{{ url_for('static', filename='logo_ichc.jpg') }}" alt="ICHC Logo" class="logo" height = 100px>
+            {% if masjid == "MasjidBilal" %}<img src="{{ url_for('static', filename='logo_ichc.jpg') }}" alt="ICHC Logo" class="logo" height = 100px>{% endif %}
         </header>
         <div class="header">
             <p class="eyebrow">RAMADAN 2027</p><h1>Thank you for your sponsorship</h1>
@@ -21,7 +21,7 @@
         </div>
         <div class="thank-you-actions">
             <a href="/" class="button">Go Back to Home</a>
-            <a href="https://www.masjidbilaltx.org" target="_blank" rel="noopener noreferrer" class="button">Visit {{ mosques[masjid].short if masjid in mosques else 'Book Iftar' }}</a>
+            {% if masjid == "MasjidBilal" %}<a href="https://www.masjidbilaltx.org" target="_blank" rel="noopener noreferrer" class="button">Visit {{ mosques[masjid].short if masjid in mosques else 'Book Iftar' }}</a>{% endif %}
         </div>
     </div>
 </body>

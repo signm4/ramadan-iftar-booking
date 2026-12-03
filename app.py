@@ -1,30 +1,83 @@
-from flask import Flask, request, render_template, jsonify, redirect, url_for, session, make_response
+from flask import Flask, request, render_template, jsonify, redirect, url_for, session, make_response, g, flash
 from datetime import datetime, timedelta
 import os, csv, io, time, secrets
-import stripe
+import smtplib
+from email.errors import HeaderParseError
 from flask import abort, render_template_string
 import zipfile
 # from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
 
-import firebase_admin
-from firebase_admin import credentials, db
+from application_email import decline_mail_settings, send_decline_email
+from supabase_booking import AdminAuthenticationError, BookingConfigurationError, CapacityError, StagingBookings, StagingDatabaseError
 
 # Load environment variables
 load_dotenv()
 
-# Initialize Firebase
-cert_url = os.getenv('CERT_URL')
-cred = credentials.Certificate(cert_url)  # Replace with your JSON file path
-firebase_admin.initialize_app(cred, {
-    'databaseURL': 'https://bookiftar2025-default-rtdb.firebaseio.com/',  # Replace with your database URL
-    'storageBucket': 'bookiftar2025.firebasestorage.app'
-})
+# The isolated staging mode cannot initialize Firebase or Stripe.
+staging_bookings = None
+backend = os.getenv('IFTAR_BACKEND', 'firebase')
+if backend == 'supabase-staging':
+    staging_bookings = StagingBookings(os.getenv('SUPABASE_URL', ''), os.getenv('SUPABASE_SECRET_KEY', ''),
+                                       os.getenv('SUPABASE_PUBLISHABLE_KEY', ''))
+elif backend == 'firebase':
+    import stripe
+    import firebase_admin
+    from firebase_admin import credentials, db, storage
+
+    cert_url = os.getenv('CERT_URL')
+    cred = credentials.Certificate(cert_url)  # Replace with your JSON file path
+    firebase_admin.initialize_app(cred, {
+        'databaseURL': 'https://bookiftar2025-default-rtdb.firebaseio.com/',  # Replace with your database URL
+        'storageBucket': 'bookiftar2025.firebasestorage.app'
+    })
+
+else:
+    raise RuntimeError('Unknown Book Iftar database backend.')
 
 # Flask app setup
 app = Flask(__name__, static_folder='static')
 app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
+
+
+@app.before_request
+def limit_staging_to_booking_flow():
+    if staging_bookings and request.endpoint not in {
+        'home', 'select_masjid', 'masjid_form', 'available_slots',
+        'allowed_dates', 'book', 'thank_you', 'static', 'admin_login',
+        'admin_logout', 'admin_dashboard', 'date_details', 'export_all_data',
+        'stripe_webhook', 'stripe_return', 'register_mosque', 'company_login',
+        'company_dashboard', 'application_picture', 'add_mosque', 'review_application',
+        'mosque_settings', 'mosque_booking_state', 'application_review_page', 'edit_application', 'retry_decline_email',
+    }:
+        abort(404)
+
+
+@app.errorhandler(BookingConfigurationError)
+def staging_booking_configuration_error(error):
+    if request.endpoint == 'mosque_booking_state':
+        flash(str(error))
+        return redirect(url_for('company_dashboard'))
+    return str(error), 409
+
+
+@app.errorhandler(StagingDatabaseError)
+def staging_database_unavailable(_error):
+    return 'The staging database is unavailable.', 503
+
+
+@app.after_request
+def mark_staging_preview(response):
+    if staging_bookings:
+        response.headers['X-Robots-Tag'] = 'noindex'
+        if request.endpoint in {
+            'admin_login', 'admin_dashboard', 'date_details', 'export_all_data',
+            'company_login', 'company_dashboard', 'application_picture', 'add_mosque', 'mosque_settings',
+            'application_review_page', 'edit_application', 'retry_decline_email',
+        }:
+            response.headers['Cache-Control'] = 'no-store'
+    return response
 # app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv('DATABASE_URL', 'sqlite:///bookings.db')
 # app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
@@ -36,11 +89,82 @@ MOSQUES = {
     'SanMarcos': dict(name='San Marcos Masjid', short='San Marcos Masjid', city='San Marcos, Texas', theme='sanmarcos', logo=None)
 }
 
+def mosque_branding(row):
+    slug, settings = row['slug'], row['settings']
+    default = dict(name=row['name'], short=row['name'], city=settings.get('city', ''),
+                   logo=None, theme='bilal')
+    mosque = MOSQUES.get(slug, default)
+    return dict(mosque, price=settings.get('price', PRICE_PER_SLOT),
+                capacity=settings.get('capacity', SLOTS_PER_DAY),
+                start=settings.get('start', '2027-02-08'),
+                end=settings.get('end', '2027-03-09'))
+
+
+def booking_mosques():
+    if not staging_bookings:
+        return MOSQUES
+    if 'booking_mosques' not in g:
+        g.booking_mosques = {
+            row['slug']: mosque_branding(row) for row in staging_bookings.active_mosques()
+        }
+    return g.booking_mosques
+
+
+def admin_mosque(masjid):
+    if not staging_bookings:
+        return MOSQUES.get(masjid)
+    if 'admin_mosque' not in g:
+        row = staging_bookings.mosque_for_admin(masjid)
+        g.admin_mosque = mosque_branding(row) if row else None
+    return g.admin_mosque
+
+
 @app.context_processor
 def branding():
-    return dict(mosques=MOSQUES)
+    if staging_bookings and request.endpoint in {'admin_login', 'admin_dashboard', 'date_details'}:
+        masjid = request.view_args['masjid']
+        return dict(mosques={masjid: admin_mosque(masjid)})
+    return dict(mosques=MOSQUES if request.endpoint == 'company_dashboard' else booking_mosques())
+
+# Local staging keeps Supabase access tokens in memory and out of browser cookies.
+staging_admin_sessions = {}
+
+
+def staging_admin_token():
+    access = staging_admin_sessions.get(session.get('staging_admin_id'))
+    if access and access[1] > time.monotonic():
+        return access[0]
+    raise AdminAuthenticationError
+
+
+def staging_dashboard_data(masjid, date=None):
+    result = {}
+    for day in staging_bookings.admin_days(masjid, staging_admin_token(), date):
+        slots = {}
+        for booking in day['bookings']:
+            donor = dict(booking['donor'])
+            if booking['stripe_session_id']:
+                donor.update(payment_status='Paid', stripe_session=booking['stripe_session_id'])
+            for _ in range(booking['quantity']):
+                slots[str(len(slots) + 1)] = donor
+        result[day['booking_date']] = dict(
+            slots=slots, slots_filled=len(slots), capacity=day['capacity'],
+        )
+    return result
+
+
+@app.errorhandler(AdminAuthenticationError)
+def require_staging_admin(_error):
+    staging_admin_sessions.pop(session.get('staging_admin_id'), None)
+    session.clear()
+    return redirect(url_for('admin_login', masjid=request.view_args['masjid']))
+
 
 def admin_allowed(masjid):
+    if staging_bookings:
+        if not admin_mosque(masjid):
+            abort(404)
+        return staging_bookings.admin_has_mosque(masjid, staging_admin_token())
     return masjid in MOSQUES and (session.get('role') == 'company' or
         (session.get('role') == 'mosque' and session.get('masjid') == masjid))
 
@@ -59,7 +183,7 @@ def login_check(env_name):
 @app.route('/company-login', methods=['GET','POST'])
 def company_login():
     if request.method == 'POST':
-        if login_check('COMPANY_ADMIN_PASS'):
+        if login_check('STAGING_COMPANY_ADMIN_PASS' if staging_bookings else 'COMPANY_ADMIN_PASS'):
             session.clear()
             session['role'] = 'company'
             return redirect(url_for('company_dashboard'))
@@ -70,6 +194,15 @@ def company_login():
 def company_dashboard():
     if session.get('role') != 'company':
         return redirect(url_for('company_login'))
+    if staging_bookings:
+        applications = {
+            row['id']: dict(row['details'], status=row['status'], decline_reason=row['decline_reason'],
+                            decline_email_status=row['decline_email_status'])
+            for row in staging_bookings.applications()
+        }
+        existing_mosques = staging_bookings.company_mosques()
+        return render_template('company_dashboard.html', applications=applications,
+                               existing_mosques=existing_mosques, csrf=login_token(), staging_review=True)
     return render_template('company_dashboard.html', applications=db.reference('mosque_applications').get() or {}, configurations=db.reference('mosque_configurations').get() or {}, csrf=login_token())
 
 # Ensure upload directory exists
@@ -92,20 +225,20 @@ def home():
 @app.route('/select-masjid', methods=['GET'])
 def select_masjid():
     masjid = request.args.get('masjid')
-    if masjid not in MOSQUES:
+    if masjid not in booking_mosques():
         return redirect(url_for('home'))
     return redirect(url_for('masjid_form', masjid=masjid))
 
 @app.route('/masjid/<masjid>')
 def masjid_form(masjid):
-    if masjid not in MOSQUES:
+    if masjid not in booking_mosques():
         abort(404)
     try:
         # Debugging log
         print(f"Masjid: {masjid}")
         
         # Render the form.html template, passing the masjid variable
-        return render_template('form.html', masjid=masjid, stripe_enabled=STRIPE_ENABLED, mosque=MOSQUES[masjid])
+        return render_template('form.html', masjid=masjid, stripe_enabled=STRIPE_ENABLED, mosque=booking_mosques()[masjid], staging=bool(staging_bookings))
     except Exception as e:
         # Log the error and return a generic error message
         print(f"Error rendering form.html for masjid: {masjid}. Error: {e}")
@@ -117,11 +250,21 @@ from datetime import datetime
 
 @app.route('/available-slots/<masjid>', methods=['GET'])
 def available_slots(masjid):
-    if masjid not in MOSQUES:
+    if masjid not in booking_mosques():
         abort(404)
     date = request.args.get('date')
     if not date:
         return jsonify({"status": "error", "message": "Date is required."})
+
+    if staging_bookings:
+        if not iso_booking_date(date):
+            return jsonify(status='error', message='Invalid date format.'), 400
+        days = staging_bookings.days(masjid, date)
+        if not days:
+            return jsonify(status='error', message='This date is not open in staging.'), 404
+        day = days[0]
+        occupied = sum(booking['quantity'] for booking in day['bookings'])
+        return jsonify(status='success', available_slots=max(0, day['capacity'] - occupied))
 
     try:
         # Validate the date
@@ -148,14 +291,22 @@ def available_slots(masjid):
     return jsonify({"status": "success", "available_slots": available_slots})
 
 
-from firebase_admin import storage
 import uuid
 
 PRICE_PER_SLOT = 250
 SLOTS_PER_DAY = 20
-stripe.api_key = os.getenv('STRIPE_SECRET_KEY', '')
 STRIPE_PUBLIC = os.getenv('STRIPE_PUBLISHABLE_KEY', '')
-STRIPE_ENABLED = stripe.api_key.startswith('sk_test_') and STRIPE_PUBLIC.startswith('pk_test_')
+stripe_secret = os.getenv('STRIPE_SECRET_KEY', '')
+stripe_webhook_secret = os.getenv('STRIPE_WEBHOOK_SECRET', '')
+if staging_bookings:
+    STRIPE_ENABLED = stripe_secret.startswith('sk_test_') and stripe_webhook_secret.startswith('whsec_')
+    if STRIPE_ENABLED:
+        import stripe
+
+        stripe.api_key = stripe_secret
+else:
+    stripe.api_key = stripe_secret
+    STRIPE_ENABLED = stripe.api_key.startswith('sk_test_') and STRIPE_PUBLIC.startswith('pk_test_')
 BOOKINGS_ROOT = 'stripe_test_bookings' if STRIPE_ENABLED else 'bookings'
 
 def slot_map(data):
@@ -167,15 +318,19 @@ def slot_map(data):
 def day_ref(masjid, date):
     return db.reference(f'{BOOKINGS_ROOT}/{masjid}/2027/{date}')
 
+def iso_booking_date(value):
+    try:
+        return datetime.strptime(value, '%Y-%m-%d').strftime('%Y-%m-%d') == value
+    except (ValueError, TypeError):
+        return False
+
+
 def valid_date(date):
     try:
         d = datetime.strptime(date, '%Y-%m-%d')
         return d.strftime('%Y-%m-%d') == date and datetime(2027,2,8) <= d <= datetime(2027,3,9) and d.weekday() in (4,5,6)
     except (ValueError, TypeError):
         return False
-
-class CapacityError(Exception):
-    pass
 
 def reserve(ref, quantity, donor=None, hold=None):
     def change(data):
@@ -199,10 +354,21 @@ def settle(checkout):
     meta = checkout.metadata.to_dict()
     date, token = meta.get('date'), meta.get('booking_id')
     masjid = meta.get('masjid', 'MasjidBilal')
-    if masjid not in MOSQUES:
+    if not staging_bookings and masjid not in MOSQUES:
         raise ValueError('Invalid mosque')
-    if not valid_date(date) or not token or checkout.livemode:
+    date_allowed = iso_booking_date(date) if staging_bookings else valid_date(date)
+    if not date_allowed or not token or checkout.livemode:
         raise ValueError('Invalid checkout')
+    if staging_bookings:
+        if meta.get('environment') != 'book-iftar-staging':
+            return
+        if checkout.status == 'complete' and checkout.payment_status == 'paid':
+            if checkout.currency != 'usd':
+                raise ValueError('Currency mismatch')
+            staging_bookings.settle_checkout(token, checkout.id, checkout.amount_total)
+        elif checkout.status == 'expired':
+            staging_bookings.release_checkout(token, checkout.id)
+        return
     ref = day_ref(masjid, date)
     def change(data):
         data = data or {}
@@ -243,15 +409,16 @@ def reconcile(ref):
 
 @app.post('/stripe-webhook')
 def stripe_webhook():
-    secret = os.getenv('STRIPE_WEBHOOK_SECRET')
-    if not STRIPE_ENABLED or not secret:
+    if not STRIPE_ENABLED or not stripe_webhook_secret:
         abort(503)
     try:
-        event = stripe.Webhook.construct_event(request.get_data(), request.headers.get('Stripe-Signature',''), secret)
+        event = stripe.Webhook.construct_event(request.get_data(), request.headers.get('Stripe-Signature',''), stripe_webhook_secret)
     except (ValueError, stripe.SignatureVerificationError):
         abort(400)
     if event.type in ('checkout.session.completed','checkout.session.expired'):
-        settle(event.data.object)
+        checkout = event.data.object
+        if not staging_bookings or checkout.metadata.to_dict().get('environment') == 'book-iftar-staging':
+            settle(checkout)
     return '', 200
 
 @app.get('/stripe-return')
@@ -269,8 +436,11 @@ def stripe_return():
 def start_checkout(masjid, date, quantity, donor):
     if not STRIPE_ENABLED:
         abort(503)
-    base = quantity * PRICE_PER_SLOT * 100
+    price = booking_mosques()[masjid]["price"] if staging_bookings else PRICE_PER_SLOT
+    base = quantity * price * 100
     amount = ( (base + 30)*1000 + 970 ) // 971 if request.form.get('cover_fee') == 'yes' else base
+    if staging_bookings:
+        return start_staging_checkout(masjid, date, quantity, donor, amount)
     token = uuid.uuid4().hex
     ref = day_ref(masjid, date)
     hold = dict(id=token, quantity=quantity, amount=amount, donor=donor, created=int(time.time()))
@@ -311,9 +481,44 @@ def start_checkout(masjid, date, quantity, donor):
     (async()=>{try{const stripe=Stripe({{ key|tojson }});const checkout=await stripe.createEmbeddedCheckoutPage({fetchClientSecret:async()=>{{ client_secret|tojson }}});checkout.mount('#checkout');}catch(e){document.getElementById('error').textContent='Unable to load checkout. Please contact the masjid.';}})();
     </script></body></html>""", key=STRIPE_PUBLIC, client_secret=checkout.client_secret)
 
+def start_staging_checkout(masjid, date, quantity, donor, amount):
+    days = staging_bookings.days(masjid, date)
+    if not days:
+        abort(404)
+    booking_id = staging_bookings.reserve(days[0]['mosque_id'], date, quantity, donor, amount)
+    try:
+        checkout = stripe.checkout.Session.create(
+            mode='payment',
+            allowed_payment_method_types=['card'],
+            line_items=[dict(price_data=dict(
+                currency='usd', unit_amount=amount,
+                product_data=dict(name=f'Book Iftar staging: {quantity} slot(s)'),
+            ), quantity=1)],
+            metadata=dict(date=date, booking_id=booking_id, masjid=masjid, environment='book-iftar-staging'),
+            expires_at=int(time.time()) + 3600,
+            success_url='http://127.0.0.1:5051/stripe-return?session_id={CHECKOUT_SESSION_ID}',
+            cancel_url='http://127.0.0.1:5051' + url_for('masjid_form', masjid=masjid),
+            idempotency_key=booking_id,
+        )
+    except stripe.StripeError as error:
+        status = getattr(error, 'http_status', None)
+        app.logger.warning(
+            'Stripe staging checkout rejected: type=%s status=%s code=%s parameter=%s request_id=%s',
+            type(error).__name__, status, getattr(error, 'code', None),
+            getattr(error, 'param', None), getattr(error, 'request_id', None),
+        )
+        # Keep the hold when Stripe might have accepted the request.
+        if status in (400, 401, 402, 403, 404):
+            staging_bookings.release_checkout(booking_id)
+        raise
+    staging_bookings.attach_checkout(booking_id, checkout.id)
+    session['stripe_booking_id'] = booking_id
+    return redirect(checkout.url, code=303)
+
+
 @app.route('/book/<masjid>', methods=['POST'])
 def book(masjid):
-    if masjid not in MOSQUES:
+    if masjid not in booking_mosques():
         abort(404)
 
     # Retrieve form data
@@ -323,31 +528,36 @@ def book(masjid):
         quantity = int(request.form['quantity'])
     except (ValueError, KeyError):
         abort(400)
-    if not 1 <= quantity <= SLOTS_PER_DAY:
-        return jsonify({"status": "error", "message": "Select between 1 and 20 slots."})
+    max_quantity = 500 if staging_bookings else SLOTS_PER_DAY
+    if not 1 <= quantity <= max_quantity:
+        return jsonify(status='error', message=f'Select between 1 and {max_quantity} slots.'), 400
     name = request.form['name']
     phone = request.form['phone']
     email = request.form['email'].strip()
     payment_method = request.form['payment_method']
     payment_proof = request.files.get('payment-proof')
-    if masjid == 'SanMarcos' and (not STRIPE_ENABLED or payment_method != 'CreditCard'):
+    if not staging_bookings and masjid == 'SanMarcos' and (not STRIPE_ENABLED or payment_method != 'CreditCard'):
         abort(403)
 
-    # Validate date (ensure it's within the allowed range and days)
-    start_date = datetime(2027, 2, 8)
-    end_date = datetime(2027, 3, 9)
-    valid_days = [4, 5, 6]  # Friday, Saturday, Sunday
-
-    try:
-        booking_date = datetime.strptime(date, "%Y-%m-%d")
-        if not (start_date <= booking_date <= end_date) or booking_date.weekday() not in valid_days:
-            return jsonify({"status": "error", "message": "Selected date is not valid for this masjid."})
-    except ValueError:
-        return jsonify({"status": "error", "message": "Invalid date format."})
-
-    if not valid_date(date) or payment_method not in ('CreditCard','Zelle','Venmo','Cash','Check'):
+    date_allowed = iso_booking_date(date) if staging_bookings else valid_date(date)
+    if not date_allowed or payment_method not in ('CreditCard','Zelle','Venmo','Cash','Check'):
         abort(400)
     donor = dict(name=name, phone=phone, email=email, payment_method=payment_method)
+    if staging_bookings:
+        donor = {'name': 'Staging Test Donor', 'email': 'iftar-test@example.com',
+                 'phone': '555-0100', 'payment_method': payment_method}
+        if payment_proof:
+            return 'File uploads are disabled in staging.', 400
+        if payment_method != 'CreditCard':
+            days = staging_bookings.days(masjid, date)
+            if not days:
+                abort(404)
+            try:
+                staging_bookings.reserve(days[0]['mosque_id'], date, quantity, donor)
+            except CapacityError:
+                return 'Not enough slots available.', 409
+            return render_template('thank_you.html', masjid=masjid)
+
     if payment_method == 'CreditCard':
         try:
             return start_checkout(masjid, date, quantity, donor)
@@ -385,8 +595,33 @@ def thank_you():
 
 @app.route('/admin-login/<masjid>', methods=['GET', 'POST'])
 def admin_login(masjid):
-    if masjid not in MOSQUES:
+    if not admin_mosque(masjid):
         abort(404)
+    if staging_bookings:
+        error = None
+        if request.method == 'POST':
+            if not secrets.compare_digest(request.form.get('csrf', ''), session.get('login_csrf') or secrets.token_hex(32)):
+                abort(400)
+            try:
+                auth = staging_bookings.sign_in_admin(request.form.get('username', '').strip(),
+                                                      request.form.get('password', ''))
+                token = auth['access_token']
+                if staging_bookings.admin_has_mosque(masjid, token):
+                    now = time.monotonic()
+                    for key, (_, expires_at) in list(staging_admin_sessions.items()):
+                        if expires_at <= now:
+                            staging_admin_sessions.pop(key, None)
+                    staging_admin_sessions.pop(session.get('staging_admin_id'), None)
+                    session.clear()
+                    session_id = secrets.token_urlsafe(32)
+                    staging_admin_sessions[session_id] = (token, now + auth['expires_in'])
+                    session['staging_admin_id'] = session_id
+                    return redirect(url_for('admin_dashboard', masjid=masjid))
+            except AdminAuthenticationError:
+                pass
+            error = 'Sign-in failed or this account has no access to this mosque.'
+        return render_template('admin_login.html', masjid=masjid, csrf=login_token(),
+                               error=error, staging_login=True)
     if request.method == 'POST':
         env = 'BILAL_ADMIN_PASS' if masjid == 'MasjidBilal' else 'SANMARCOS_ADMIN_PASS'
         if login_check(env):
@@ -399,6 +634,7 @@ def admin_login(masjid):
 
 @app.route('/admin-logout')
 def admin_logout():
+    staging_admin_sessions.pop(session.get('staging_admin_id'), None)
     session.clear()
     return redirect('/')
 
@@ -408,8 +644,8 @@ def admin_dashboard(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     year = "2027"  # Update dynamically if needed
-    ref = db.reference(f'{BOOKINGS_ROOT}/{masjid}/{year}')
-    dates_data = ref.get()
+    dates_data = (staging_dashboard_data(masjid) if staging_bookings
+                  else db.reference(f'{BOOKINGS_ROOT}/{masjid}/{year}').get())
 
     date_summary = []
     if dates_data:
@@ -417,8 +653,8 @@ def admin_dashboard(masjid):
             date_summary.append({
                 "date": date,
                 "slots_filled": data["slots_filled"],
-                "slots_remaining": max(0, SLOTS_PER_DAY - data["slots_filled"]),
-                "total_donated": data["slots_filled"] * 250
+                "slots_remaining": max(0, data.get("capacity", SLOTS_PER_DAY) - data["slots_filled"]),
+                "total_donated": data["slots_filled"] * admin_mosque(masjid).get("price", PRICE_PER_SLOT)
             })
 
     return render_template('admin_dashboard.html', masjid=masjid, date_summary=date_summary)
@@ -430,13 +666,13 @@ def date_details(masjid):
 
     # Get the date from query parameters
     date = request.args.get('date')
-    if not valid_date(date):
+    if not (iso_booking_date(date) if staging_bookings else valid_date(date)):
         return redirect(f'/admin-dashboard/{masjid}')
 
     # Firebase reference for the selected date
     year = date.split('-')[0]
-    ref = db.reference(f'{BOOKINGS_ROOT}/{masjid}/{year}/{date}')
-    data = ref.get()
+    data = (staging_dashboard_data(masjid, date).get(date) if staging_bookings
+            else db.reference(f'{BOOKINGS_ROOT}/{masjid}/{year}/{date}').get())
 
     # Debugging output
 
@@ -484,8 +720,8 @@ def export_all_data(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     # Reference for all dates under the masjid
-    ref = db.reference(f'{BOOKINGS_ROOT}/{masjid}/2027')
-    data = ref.get()
+    data = (staging_dashboard_data(masjid) if staging_bookings
+            else db.reference(f'{BOOKINGS_ROOT}/{masjid}/2027').get())
 
     if not data:
         return jsonify({"status": "error", "message": "No data available for export."})
@@ -496,8 +732,8 @@ def export_all_data(masjid):
 
     for date, details in data.items():
         slots_filled = details.get("slots_filled", 0)
-        slots_remaining = max(0, SLOTS_PER_DAY - slots_filled)
-        total_donated = slots_filled * 250  # Assuming $250 per slot
+        slots_remaining = max(0, details.get("capacity", SLOTS_PER_DAY) - slots_filled)
+        total_donated = slots_filled * admin_mosque(masjid).get("price", PRICE_PER_SLOT)
 
         # Add to summary CSV
         summary_rows.append([date, slots_filled, slots_remaining, total_donated])
@@ -544,8 +780,12 @@ def export_all_data(masjid):
 
 @app.route('/allowed-dates/<masjid>', methods=['GET'])
 def allowed_dates(masjid):
-    if masjid not in MOSQUES:
+    if masjid not in booking_mosques():
         abort(404)
+    if staging_bookings:
+        dates = [day['booking_date'] for day in staging_bookings.days(masjid)]
+        return jsonify(status='success', dates=dates)
+
     # Define the allowed date range and days
     start_date = datetime(2027, 2, 8)
     end_date = datetime(2027, 3, 9)
@@ -598,12 +838,13 @@ def mosque_application():
 def register_mosque():
     if request.method == 'GET':
         return render_template('mosque_registration.html', csrf=login_token(), company=False)
+    request.max_content_length = 27 * 1024 * 1024
     onboarding_csrf()
     if request.form.get('authorized') != 'yes':
         abort(400)
     data = mosque_application()
-    key = uuid.uuid4().hex
-    uploads = []
+    key = str(uuid.uuid4()) if staging_bookings else uuid.uuid4().hex
+    pictures = []
     files = request.files.getlist('pictures')
     if len(files) > 5:
         abort(400)
@@ -620,19 +861,43 @@ def register_mosque():
         else:
             abort(400)
         path = 'mosque_applications/'+key+'/'+uuid.uuid4().hex
-        storage.bucket().blob(path).upload_from_string(raw,content_type=mime)
-        uploads.append(path)
-    data.update(status='pending', created=int(time.time()), pictures=uploads)
-    db.reference('mosque_applications/'+key).set(data)
+        pictures.append((path, raw, mime))
+    uploads = []
+    if staging_bookings:
+        try:
+            for path, raw, mime in pictures:
+                staging_bookings.upload_picture(path, raw, mime)
+                uploads.append(path)
+        except StagingDatabaseError:
+            for path in uploads:
+                try:
+                    staging_bookings.delete_picture(path)
+                except StagingDatabaseError:
+                    app.logger.warning('Could not remove an unfinished staging application upload')
+            raise
+        staging_bookings.submit_application(key, dict(data, pictures=uploads))
+    else:
+        for path, raw, mime in pictures:
+            storage.bucket().blob(path).upload_from_string(raw, content_type=mime)
+            uploads.append(path)
+        data.update(status='pending', created=int(time.time()), pictures=uploads)
+        db.reference('mosque_applications/'+key).set(data)
     return render_template('mosque_registration.html', submitted=True)
 
 @app.get('/company/application/<key>/picture/<int:index>')
 def application_picture(key,index):
     company_required()
-    data = db.reference('mosque_applications/'+key).get() or {}
+    data = (staging_bookings.application(staging_uuid(key)) if staging_bookings
+            else db.reference('mosque_applications/'+key).get() or {})
     paths = data.get('pictures') or []
     if not 0 <= index < len(paths):
         abort(404)
+    if staging_bookings:
+        raw, mime = staging_bookings.private_picture(paths[index])
+        if len(raw) > 5 * 1024 * 1024 or mime not in {'image/png', 'image/jpeg'}:
+            abort(404)
+        return send_file(io.BytesIO(raw), mimetype=mime, as_attachment=True,
+                         download_name='mosque-picture.' + ('png' if mime == 'image/png' else 'jpg'))
     blob = storage.bucket().blob(paths[index])
     blob.reload()
     return send_file(io.BytesIO(blob.download_as_bytes()),mimetype=blob.content_type,as_attachment=True,download_name='mosque-picture.'+('png' if blob.content_type=='image/png' else 'jpg'))
@@ -645,8 +910,73 @@ def add_mosque():
     onboarding_csrf()
     data = mosque_application()
     data.update(status='inactive', payment_verified=False)
-    db.reference('mosque_configurations').push(data)
+    if staging_bookings:
+        staging_bookings.save_configuration(data['name'], data)
+    else:
+        db.reference('mosque_configurations').push(data)
     return redirect(url_for('company_dashboard'))
+
+def staging_application_record(key):
+    company_required()
+    if not staging_bookings:
+        abort(404)
+    key = staging_uuid(key)
+    application = staging_bookings.application_record(key)
+    if not application:
+        abort(404)
+    return key, application
+
+
+@app.get('/company/application/<key>')
+def application_review_page(key):
+    key, application = staging_application_record(key)
+    return render_template('application_review.html', key=key, application=application,
+                           csrf=login_token(), email_configured=bool(decline_mail_settings()))
+
+
+@app.route('/company/application/<key>/edit', methods=['GET', 'POST'])
+def edit_application(key):
+    key, application = staging_application_record(key)
+    if application['status'] != 'pending':
+        abort(409)
+    details = application['details']
+    if request.method == 'POST':
+        onboarding_csrf()
+        updated = dict(details, **mosque_application())
+        updated['notification_email'] = details.get('notification_email') or details['email']
+        if not staging_bookings.edit_application(key, updated):
+            abort(409)
+        return redirect(url_for('application_review_page', key=key))
+    return render_template('mosque_registration.html', data=details, company=True,
+                           csrf=login_token(), review_key=key)
+
+
+def deliver_decline_email(key):
+    settings = decline_mail_settings()
+    if not settings:
+        return
+    application = staging_bookings.application_record(key)
+    if not application or not staging_bookings.change_decline_email_state(key, 'pending', 'sending'):
+        return
+    try:
+        send_decline_email(settings, key, application['details'], application['decline_reason'])
+    except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused, ValueError, HeaderParseError) as error:
+        app.logger.warning('Decline email rejected: %s', type(error).__name__)
+        staging_bookings.change_decline_email_state(key, 'sending', 'pending')
+    except (smtplib.SMTPException, OSError) as error:
+        # A disconnect can occur after the receiving server accepted the message.
+        app.logger.warning('Decline email delivery uncertain: %s', type(error).__name__)
+    else:
+        staging_bookings.change_decline_email_state(key, 'sending', 'sent')
+
+
+@app.post('/company/application/<key>/retry-email')
+def retry_decline_email(key):
+    key, _ = staging_application_record(key)
+    onboarding_csrf()
+    deliver_decline_email(key)
+    return redirect(url_for('application_review_page', key=key))
+
 
 @app.post('/company/application/<key>/<decision>')
 def review_application(key,decision):
@@ -654,6 +984,16 @@ def review_application(key,decision):
     onboarding_csrf()
     if decision not in ('approve','reject'):
         abort(400)
+    if staging_bookings:
+        key = staging_uuid(key)
+        reason = request.form.get('reason', '').strip() if decision == 'reject' else None
+        if decision == 'reject' and not 1 <= len(reason) <= 2000:
+            abort(400, 'Enter a decline reason of 1 to 2,000 characters.')
+        if not staging_bookings.review_application(key, decision, reason):
+            abort(409)
+        if decision == 'reject':
+            deliver_decline_email(key)
+        return redirect(url_for('application_review_page', key=key))
     ref = db.reference('mosque_applications/'+key)
     data = ref.get()
     if not data or data.get('status') != 'pending':
@@ -663,9 +1003,43 @@ def review_application(key,decision):
     ref.update({'status':'approved' if decision=='approve' else 'rejected'})
     return redirect(url_for('company_dashboard'))
 
+def staging_uuid(key):
+    try:
+        return str(uuid.UUID(key))
+    except ValueError:
+        abort(404)
+
+
+@app.post('/company/mosque/<key>/bookings')
+def mosque_booking_state(key):
+    company_required()
+    if not staging_bookings:
+        abort(404)
+    onboarding_csrf()
+    setting = request.form.get('booking_state')
+    if setting not in {'open', 'closed'}:
+        abort(400)
+    if not staging_bookings.set_booking_state(staging_uuid(key), setting == 'open'):
+        abort(404)
+    flash('Bookings opened.' if setting == 'open' else 'Bookings closed.')
+    return redirect(url_for('company_dashboard'))
+
+
 @app.route('/company/mosque/<key>/settings',methods=['GET','POST'])
 def mosque_settings(key):
     company_required()
+    if staging_bookings:
+        key = staging_uuid(key)
+        data = staging_bookings.configuration(key)
+        if not data:
+            abort(404)
+        if request.method == 'POST':
+            onboarding_csrf()
+            data.update(mosque_application())
+            if not staging_bookings.save_configuration(data['name'], data, key):
+                abort(409)
+            return redirect(url_for('company_dashboard'))
+        return render_template('mosque_registration.html', csrf=login_token(), company=True, data=data)
     ref = db.reference('mosque_configurations/'+key)
     data = ref.get()
     if not data:
@@ -678,5 +1052,8 @@ def mosque_settings(key):
     return render_template('mosque_registration.html',csrf=login_token(),company=True,data=data)
 
 if __name__ == '__main__':
-    app.run(debug=False)
+    if staging_bookings:
+        app.run(host='127.0.0.1', port=5051, debug=False, load_dotenv=False)
+    else:
+        app.run(debug=False)
 

@@ -1,1 +1,46 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Company administration | Book Iftar</title><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"></head><body><main class="container"><h1>Book Iftar</h1><h2>Company administration</h2><p><a href="{{ url_for('add_mosque') }}" class="button">Add mosque</a> · <a href="{{ url_for('admin_logout') }}">Logout</a></p><h2>Existing mosques</h2>{% for key, mosque in mosques.items() %}<section><h3>{{ mosque.name }}</h3><p>{{ mosque.city }}</p><a href="{{ url_for('admin_dashboard',masjid=key) }}">Booking dashboard</a></section>{% endfor %}<h2>New mosque configurations</h2>{% for key,d in configurations.items() %}<section><h3>{{ d.name }}</h3><p>{{ d.city }} · Inactive · {{ d.capacity }} slots per day · ${{ d.price }} per slot</p><p>{{ d.start }} to {{ d.end }}</p><a href="{{ url_for('mosque_settings',key=key) }}">Edit settings</a></section>{% else %}<p>No new configurations.</p>{% endfor %}<h2>Registration applications</h2>{% for key,d in applications.items() %}<section style="border:1px solid #ddd;padding:16px;margin:16px 0;overflow-wrap:anywhere"><h3>{{ d.name }}</h3><p>Status: {{ d.status }}</p><p>{{ d.address }}, {{ d.city }}, {{ d.state }} {{ d.zip }}, {{ d.country }}</p><p>Website: {{ d.website }}</p><p>Representative: {{ d.representative }} ({{ d.position }})</p><p>{{ d.email }} · {{ d.phone }}</p><p>{{ d.capacity }} slots per day · ${{ d.price }} per slot · {{ d.start }} to {{ d.end }}</p><p>Weekdays (Monday = 0): {{ d.days|join(', ') }} · Color: {{ d.theme }}</p><p>{{ d.notes }}</p>{% for picture in d.get('pictures',[]) %}<p><a href="{{ url_for('application_picture',key=key,index=loop.index0) }}">View photo {{ loop.index }}</a></p>{% endfor %}{% if d.status=='pending' %}{% for decision in ['approve','reject'] %}<form method="post" action="{{ url_for('review_application',key=key,decision=decision) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Approve as inactive mosque' if decision=='approve' else 'Reject application' }}</button></form>{% endfor %}{% endif %}</section>{% else %}<p>No applications yet.</p>{% endfor %}</main></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Company administration | Book Iftar</title><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"></head><body><main class="container"><h1>Book Iftar</h1><h2>Company administration</h2><p><a href="{{ url_for('add_mosque') }}" class="button">Add mosque</a> · <a href="{{ url_for('admin_logout') }}">Logout</a></p>{% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+<h2>Existing mosques</h2>
+{% if staging_review %}
+{% for mosque in existing_mosques %}
+<section>
+    <h3>{{ mosque.name }}</h3>
+    <p>{{ mosque.settings.city|default('') }}{% if mosque.settings.city %} · {% endif %}{{ 'Bookings open' if mosque.active else 'Bookings closed' }}</p>
+    {% if mosque.settings.capacity %}
+    <p>{{ mosque.settings.capacity }} slots per day · ${{ mosque.settings.price }} per slot · {{ mosque.settings.start }} to {{ mosque.settings.end }}</p>
+    {% if not mosque.active %}<a href="{{ url_for('mosque_settings', key=mosque.id) }}">Edit settings</a>{% endif %}
+    {% endif %}
+    <form method="post" action="{{ url_for('mosque_booking_state', key=mosque.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" name="booking_state" value="{{ 'closed' if mosque.active else 'open' }}">
+            {{ 'Close bookings' if mosque.active else 'Open bookings' }}
+        </button>
+    </form>
+    {% if mosque.active %}<a href="{{ url_for('masjid_form', masjid=mosque.slug) }}">Open booking page</a> · {% endif %}
+    <a href="{{ url_for('admin_dashboard', masjid=mosque.slug) }}">Booking dashboard</a>
+</section>
+{% else %}
+<p>No mosques yet.</p>
+{% endfor %}
+{% else %}
+{% for key, mosque in mosques.items() %}<section><h3>{{ mosque.name }}</h3><p>{{ mosque.city }}</p><a href="{{ url_for('admin_dashboard',masjid=key) }}">Booking dashboard</a></section>{% endfor %}
+<h2>New mosque configurations</h2>
+{% for key,d in configurations.items() %}<section><h3>{{ d.name }}</h3><p>{{ d.city }} · Inactive · {{ d.capacity }} slots per day · ${{ d.price }} per slot</p><p>{{ d.start }} to {{ d.end }}</p><a href="{{ url_for('mosque_settings',key=key) }}">Edit settings</a></section>{% else %}<p>No new configurations.</p>{% endfor %}
+{% endif %}
+<h2>Registration applications</h2>
+{% if staging_review %}
+<table>
+    <thead><tr><th scope="col">Mosque</th><th scope="col">City</th><th scope="col">Status</th><th scope="col">Application</th></tr></thead>
+    <tbody>
+        {% for status in ['pending', 'approved', 'rejected'] %}
+            {% for key, application in applications.items() if application.status == status %}
+            <tr>
+                <td>{{ application.name }}</td><td>{{ application.city }}</td>
+                <td>{{ 'Declined' if status == 'rejected' else status|capitalize }}</td>
+                <td><a href="{{ url_for('application_review_page', key=key) }}">{{ 'Review application' if status == 'pending' else 'View application' }}</a></td>
+            </tr>
+            {% endfor %}
+        {% endfor %}
+    </tbody>
+</table>
+{% if not applications %}<p>No applications yet.</p>{% endif %}
+{% else %}{% for key,d in applications.items() %}<section style="border:1px solid #ddd;padding:16px;margin:16px 0;overflow-wrap:anywhere"><h3>{{ d.name }}</h3><p>Status: {{ d.status }}</p><p>{{ d.address }}, {{ d.city }}, {{ d.state }} {{ d.zip }}, {{ d.country }}</p><p>Website: {{ d.website }}</p><p>Representative: {{ d.representative }} ({{ d.position }})</p><p>{{ d.email }} · {{ d.phone }}</p><p>{{ d.capacity }} slots per day · ${{ d.price }} per slot · {{ d.start }} to {{ d.end }}</p><p>Weekdays (Monday = 0): {{ d.days|join(', ') }} · Color: {{ d.theme }}</p><p>{{ d.notes }}</p>{% for picture in d.get('pictures',[]) %}<p><a href="{{ url_for('application_picture',key=key,index=loop.index0) }}">View photo {{ loop.index }}</a></p>{% endfor %}{% if d.status=='pending' %}{% for decision in ['approve','reject'] %}<form method="post" action="{{ url_for('review_application',key=key,decision=decision) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Approve as inactive mosque' if decision=='approve' else 'Reject application' }}</button></form>{% endfor %}{% endif %}</section>{% else %}<p>No applications yet.</p>{% endfor %}{% endif %}</main></body></html>

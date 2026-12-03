@@ -17,11 +17,11 @@
             {% if mosque.logo %}<img src="{{ url_for('static', filename=mosque.logo) }}" alt="{{ mosque.short }} Logo" class="masjid-logo">{% endif %}<h2>{{ mosque.name }}</h2><p>{{ mosque.city }}{% if masjid == "SanMarcos" %} · Test mosque{% endif %}</p>
         </div>
 
-        <div class="intro"><p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1><p>Support our community by sponsoring an Iftar meal this Ramadan.</p></div><div class="sponsor-summary"><div><strong>$250</strong><span>Per sponsorship slot</span></div><div><strong>$5,000</strong><span>Full Iftar sponsorship</span></div></div><h2>Book your sponsorship</h2>
+        <div class="intro"><p class="eyebrow">RAMADAN 2027</p><h1>Sponsor an Iftar</h1><p>Support our community by sponsoring an Iftar meal this Ramadan.</p></div><div class="sponsor-summary"><div><strong>${{ "{:,}".format(mosque.price|default(250)) }}</strong><span>Per sponsorship slot</span></div><div><strong>${{ "{:,}".format(mosque.price|default(250) * mosque.capacity|default(20)) }}</strong><span>Full Iftar sponsorship</span></div></div><h2>Book your sponsorship</h2>
         <form action="/book/{{ masjid }}" method="POST" enctype="multipart/form-data" class="booking-form">
-            <label for="date">Select Date (Fri-Sun):</label>
+            <label for="date">Select Date{% if not staging %} (Fri-Sun){% endif %}:</label>
             <input type="date" id="date" name="date" required
-                    min="2027-02-08" max="2027-03-09">
+                    min="{{ mosque.start|default("2027-02-08") }}" max="{{ mosque.end|default("2027-03-09") }}">
             <div id="availability" class="availability">Available Slots: </div>
 
             <label for="quantity">Number of Slots:</label>
@@ -45,7 +45,7 @@
                 {% if masjid == "MasjidBilal" %}<option value="Zelle">Zelle</option>
                 <option value="Venmo">Venmo</option>{% endif %}
                 {% if stripe_enabled %}<option value="CreditCard">Card, Apple Pay or Google Pay (test)</option>{% endif %}
-                {% if masjid == "MasjidBilal" %}<option value="Cash">Cash</option>
+                {% if staging or masjid == "MasjidBilal" %}<option value="Cash">Cash</option>
                 <option value="Check">Check</option>{% endif %}
             </select>
 
@@ -79,7 +79,7 @@ const instructions = {
 };
 function refresh() {
     const card = method.value === 'CreditCard';
-    const base = Number(quantity.value || 0) * 25000;
+    const base = Number(quantity.value || 0) * {{ (mosque.price|default(250) * 100)|tojson }};
     const fee = base ? Math.ceil((base + 30) * 1000 / 971) - base : 0;
     document.getElementById('fee-option').hidden = !card;
     document.getElementById('fee-value').textContent = '($' + (fee / 100).toFixed(2) + ')';
