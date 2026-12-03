@@ -35,7 +35,7 @@ body.landing { background:#f8f7f2; min-height:100vh; display:flex; flex-directio
 <body class="landing">
 <header class="landing-nav"><nav class="landing-nav-inner" aria-label="Main navigation">
 <a class="landing-brand" href="{{ url_for('home') }}"><img src="{{ url_for('static',filename='mainLogoTransparent.png') }}" onerror="this.onerror=null;this.src='{{ url_for('static',filename='mainLogo.jpg') }}'" alt="">Book Iftar</a>
-<a class="landing-admin" href="{{ url_for('company_login') }}">Admin portal</a>
+
 </nav></header>
 <main class="landing-main">
 <img class="landing-art" src="{{ url_for('static', filename='mainLogoTransparent.png') }}" onerror="this.onerror=null;this.src='{{ url_for('static',filename='mainLogo.jpg') }}'" alt="Book Iftar logo" width="140" height="140">
@@ -61,6 +61,7 @@ body.landing { background:#f8f7f2; min-height:100vh; display:flex; flex-directio
 <div class="landing-step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M8 14h2m4 0h2m-8 3h2"/></svg>Select a date</div>
 <div class="landing-step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 21 4 13C-2 7 6 1 12 7c6-6 14 0 8 6Z"/></svg>Sponsor an Iftar</div>
 </section>
+<section class="landing-card" style="margin-top:32px;text-align:center"><h2>Bring Book Iftar to your mosque</h2><p>Make Ramadan sponsorships easier for your community.</p><a class="button" href="/register-mosque">Register your mosque &rarr;</a></section>
 </main>
 <footer class="landing-footer"><strong>Book Iftar</strong><p>Connecting communities through Ramadan.</p><p>&copy; 2027 Book Iftar. All rights reserved.</p></footer>
 </body>
