@@ -30,10 +30,47 @@ app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
 
 # db_sql = SQLAlchemy(app)
 
-# Admin credentials
-ADMIN_USERNAME = 'admin'
-admin_pass = os.getenv('ADMIN_PASS')
-ADMIN_PASSWORD_HASH = generate_password_hash(admin_pass, method="pbkdf2:sha256")  # Replace with your actual password
+# Mosque registry and separate administrator credentials
+MOSQUES = {
+    'MasjidBilal': dict(name='Islamic Center of Hays County', short='Masjid Bilal', city='Kyle, Texas', theme='bilal', logo='MasjidBilal_logo.jpg'),
+    'SanMarcos': dict(name='San Marcos Masjid', short='San Marcos Masjid', city='San Marcos, Texas', theme='sanmarcos', logo=None)
+}
+
+@app.context_processor
+def branding():
+    return dict(mosques=MOSQUES)
+
+def admin_allowed(masjid):
+    return masjid in MOSQUES and (session.get('role') == 'company' or
+        (session.get('role') == 'mosque' and session.get('masjid') == masjid))
+
+def login_token():
+    if not session.get('login_csrf'):
+        session['login_csrf'] = secrets.token_hex(32)
+    return session['login_csrf']
+
+def login_check(env_name):
+    if not secrets.compare_digest(request.form.get('csrf',''), session.get('login_csrf') or secrets.token_hex(32)):
+        abort(400)
+    password = os.getenv(env_name)
+    return bool(password and request.form.get('username') == 'admin' and
+        secrets.compare_digest(request.form.get('password','').encode(), password.encode()))
+
+@app.route('/company-login', methods=['GET','POST'])
+def company_login():
+    if request.method == 'POST':
+        if login_check('COMPANY_ADMIN_PASS'):
+            session.clear()
+            session['role'] = 'company'
+            return redirect(url_for('company_dashboard'))
+        return render_template('admin_login.html', masjid=None, csrf=login_token(), error='Invalid credentials')
+    return render_template('admin_login.html', masjid=None, csrf=login_token())
+
+@app.get('/company-dashboard')
+def company_dashboard():
+    if session.get('role') != 'company':
+        return redirect(url_for('company_login'))
+    return render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}"></head><body><main class="container"><h1>Book Iftar</h1><h2>Company administration</h2>{% for key, mosque in mosques.items() %}<p><a class="button" href="{{ url_for('admin_dashboard',masjid=key) }}">{{ mosque.name }}</a></p>{% endfor %}<a href="{{ url_for('admin_logout') }}">Logout</a></main></body></html>""")
 
 # Ensure upload directory exists
 UPLOAD_FOLDER = 'static/uploads'
@@ -55,18 +92,20 @@ def home():
 @app.route('/select-masjid', methods=['GET'])
 def select_masjid():
     masjid = request.args.get('masjid')
-    if not masjid:
+    if masjid not in MOSQUES:
         return redirect(url_for('home'))
     return redirect(url_for('masjid_form', masjid=masjid))
 
 @app.route('/masjid/<masjid>')
 def masjid_form(masjid):
+    if masjid not in MOSQUES:
+        abort(404)
     try:
         # Debugging log
         print(f"Masjid: {masjid}")
         
         # Render the form.html template, passing the masjid variable
-        return render_template('form.html', masjid=masjid, stripe_enabled=STRIPE_ENABLED)
+        return render_template('form.html', masjid=masjid, stripe_enabled=STRIPE_ENABLED, mosque=MOSQUES[masjid])
     except Exception as e:
         # Log the error and return a generic error message
         print(f"Error rendering form.html for masjid: {masjid}. Error: {e}")
@@ -78,7 +117,7 @@ from datetime import datetime
 
 @app.route('/available-slots/<masjid>', methods=['GET'])
 def available_slots(masjid):
-    if masjid != 'MasjidBilal':
+    if masjid not in MOSQUES:
         abort(404)
     date = request.args.get('date')
     if not date:
@@ -159,9 +198,12 @@ def reserve(ref, quantity, donor=None, hold=None):
 def settle(checkout):
     meta = checkout.metadata.to_dict()
     date, token = meta.get('date'), meta.get('booking_id')
+    masjid = meta.get('masjid', 'MasjidBilal')
+    if masjid not in MOSQUES:
+        raise ValueError('Invalid mosque')
     if not valid_date(date) or not token or checkout.livemode:
         raise ValueError('Invalid checkout')
-    ref = day_ref('MasjidBilal', date)
+    ref = day_ref(masjid, date)
     def change(data):
         data = data or {}
         holds = data.get('holds') or {}
@@ -221,16 +263,16 @@ def stripe_return():
         abort(403)
     settle(checkout)
     if checkout.payment_status == 'paid' and checkout.status == 'complete':
-        return render_template('thank_you.html', masjid='MasjidBilal')
+        return render_template('thank_you.html', masjid=checkout.metadata.to_dict().get('masjid','MasjidBilal'))
     return 'Payment not confirmed. Please contact the masjid if you need help.', 409
 
-def start_checkout(date, quantity, donor):
+def start_checkout(masjid, date, quantity, donor):
     if not STRIPE_ENABLED:
         abort(503)
     base = quantity * PRICE_PER_SLOT * 100
     amount = ( (base + 30)*1000 + 970 ) // 971 if request.form.get('cover_fee') == 'yes' else base
     token = uuid.uuid4().hex
-    ref = day_ref('MasjidBilal', date)
+    ref = day_ref(masjid, date)
     hold = dict(id=token, quantity=quantity, amount=amount, donor=donor, created=int(time.time()))
     reserve(ref, quantity, hold=hold)
     # Release only definitively rejected requests; retain uncertain payments.
@@ -238,7 +280,7 @@ def start_checkout(date, quantity, donor):
         checkout = stripe.checkout.Session.create(
             ui_mode='embedded_page', mode='payment', allowed_payment_method_types=['card'],
             line_items=[dict(price_data=dict(currency='usd', unit_amount=amount, product_data=dict(name=f'Iftar sponsorship: {quantity} slot(s), {date}')), quantity=1)],
-            customer_email=donor['email'], metadata=dict(date=date, booking_id=token),
+            customer_email=donor['email'], metadata=dict(date=date, booking_id=token, masjid=masjid),
             expires_at=int(time.time())+3600,
             return_url=url_for('stripe_return', _external=True)+'?session_id={CHECKOUT_SESSION_ID}',
             idempotency_key=token)
@@ -271,7 +313,7 @@ def start_checkout(date, quantity, donor):
 
 @app.route('/book/<masjid>', methods=['POST'])
 def book(masjid):
-    if masjid != 'MasjidBilal':
+    if masjid not in MOSQUES:
         abort(404)
 
     # Retrieve form data
@@ -285,9 +327,11 @@ def book(masjid):
         return jsonify({"status": "error", "message": "Select between 1 and 20 slots."})
     name = request.form['name']
     phone = request.form['phone']
-    email = request.form['email']
+    email = request.form['email'].strip()
     payment_method = request.form['payment_method']
     payment_proof = request.files.get('payment-proof')
+    if masjid == 'SanMarcos' and (not STRIPE_ENABLED or payment_method != 'CreditCard'):
+        abort(403)
 
     # Validate date (ensure it's within the allowed range and days)
     start_date = datetime(2027, 2, 8)
@@ -306,7 +350,7 @@ def book(masjid):
     donor = dict(name=name, phone=phone, email=email, payment_method=payment_method)
     if payment_method == 'CreditCard':
         try:
-            return start_checkout(date, quantity, donor)
+            return start_checkout(masjid, date, quantity, donor)
         except CapacityError:
             return 'Not enough slots available.', 409
         except stripe.StripeError:
@@ -341,17 +385,17 @@ def thank_you():
 
 @app.route('/admin-login/<masjid>', methods=['GET', 'POST'])
 def admin_login(masjid):
+    if masjid not in MOSQUES:
+        abort(404)
     if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
-
-        if username == ADMIN_USERNAME and check_password_hash(ADMIN_PASSWORD_HASH, password):
-            session['admin_logged_in'] = True
+        env = 'BILAL_ADMIN_PASS' if masjid == 'MasjidBilal' else 'SANMARCOS_ADMIN_PASS'
+        if login_check(env):
+            session.clear()
+            session['role'] = 'mosque'
             session['masjid'] = masjid
-            return redirect(f'/admin-dashboard/{masjid}')
-        else:
-            return render_template('admin_login.html', masjid=masjid, error="Invalid credentials")
-    return render_template('admin_login.html', masjid=masjid)
+            return redirect(url_for('admin_dashboard', masjid=masjid))
+        return render_template('admin_login.html', masjid=masjid, csrf=login_token(), error='Invalid credentials')
+    return render_template('admin_login.html', masjid=masjid, csrf=login_token())
 
 @app.route('/admin-logout')
 def admin_logout():
@@ -360,7 +404,7 @@ def admin_logout():
 
 @app.route('/admin-dashboard/<masjid>', methods=['GET'])
 def admin_dashboard(masjid):
-    if not session.get('admin_logged_in') or session.get('masjid') != masjid:
+    if not admin_allowed(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     year = "2027"  # Update dynamically if needed
@@ -381,12 +425,12 @@ def admin_dashboard(masjid):
 
 @app.route('/admin-dashboard/<masjid>/details', methods=['GET'])
 def date_details(masjid):
-    if not session.get('admin_logged_in') or session.get('masjid') != masjid:
+    if not admin_allowed(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     # Get the date from query parameters
     date = request.args.get('date')
-    if not date:
+    if not valid_date(date):
         return redirect(f'/admin-dashboard/{masjid}')
 
     # Firebase reference for the selected date
@@ -436,7 +480,7 @@ from flask import send_file
 @app.route('/admin-dashboard/<masjid>/export-all', methods=['GET'])
 def export_all_data(masjid):
     # Ensure admin is logged in
-    if not session.get('admin_logged_in') or session.get('masjid') != masjid:
+    if not admin_allowed(masjid):
         return redirect(f'/admin-login/{masjid}')
 
     # Reference for all dates under the masjid
@@ -500,6 +544,8 @@ def export_all_data(masjid):
 
 @app.route('/allowed-dates/<masjid>', methods=['GET'])
 def allowed_dates(masjid):
+    if masjid not in MOSQUES:
+        abort(404)
     # Define the allowed date range and days
     start_date = datetime(2027, 2, 8)
     end_date = datetime(2027, 3, 9)
