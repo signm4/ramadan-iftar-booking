@@ -6,9 +6,9 @@
     <title>Admin Dashboard - {{ masjid }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
-<body>
+<body class="{{ mosques[masjid].theme }}">
     <div class="container admin-container">
-        <p class="eyebrow">MASJID BILAL · RAMADAN 2027</p><h1>Admin Dashboard</h1>
+        <p class="eyebrow">{{ mosques[masjid].short }} · RAMADAN 2027</p><h1>Admin Dashboard</h1>{% if session.get('role') == 'company' %}<p><a href="{{ url_for('company_dashboard') }}">All mosques</a></p>{% endif %}
 
         <!-- Export All Data -->
         <a href="/admin-dashboard/{{ masjid }}/export-all" class="button">Export All Data</a>
@@ -21,7 +21,7 @@
                     <th>Date</th>
                     <th>Slots Filled</th>
                     <th>Slots Remaining</th>
-                    <th>Total Donated</th>
+                    <th>Booked Value</th>
                     <th>Actions</th>
                 </tr>
             </thead>
