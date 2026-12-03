@@ -34,11 +34,11 @@ body.landing { background:#f8f7f2; min-height:100vh; display:flex; flex-directio
 </head>
 <body class="landing">
 <header class="landing-nav"><nav class="landing-nav-inner" aria-label="Main navigation">
-<a class="landing-brand" href="{{ url_for('home') }}"><img src="{{ url_for('static',filename='mainLogo.jpg') }}" alt="">Book Iftar</a>
+<a class="landing-brand" href="{{ url_for('home') }}"><img src="{{ url_for('static',filename='mainLogoTransparent.png') }}" onerror="this.onerror=null;this.src='{{ url_for('static',filename='mainLogo.jpg') }}'" alt="">Book Iftar</a>
 <a class="landing-admin" href="{{ url_for('company_login') }}">Admin portal</a>
 </nav></header>
 <main class="landing-main">
-<img class="landing-art" src="{{ url_for('static', filename='mainLogo.jpg') }}" alt="Book Iftar logo" width="140" height="140">
+<img class="landing-art" src="{{ url_for('static', filename='mainLogoTransparent.png') }}" onerror="this.onerror=null;this.src='{{ url_for('static',filename='mainLogo.jpg') }}'" alt="Book Iftar logo" width="140" height="140">
 <p class="eyebrow">RAMADAN 2027</p>
 <h1>Bring your community together.</h1>
 <p class="landing-description">Sponsor an Iftar at your local mosque and share the blessings of Ramadan.</p>
