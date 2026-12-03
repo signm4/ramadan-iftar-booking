@@ -6,7 +6,7 @@
         <title>Slot Details - {{ masjid }} - {{ date }}</title>
         <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
     </head>
-<body><main class="container admin-container">
+<body class="{{ mosques[masjid].theme }}"><main class="container admin-container">
     <h1>Slot Details for {{ masjid }} on {{ date }}</h1>
 
     {% if donors %}
@@ -18,7 +18,7 @@
                 <th>Phone</th>
                 <th>Email</th>
                 <th>Payment Method</th>
-                <th>Payment Proof</th>
+                <th>Payment Status</th><th>Payment Proof</th>
             </tr>
         </thead>
         <tbody>
@@ -28,7 +28,7 @@
                 <td>{{ donor.name or 'N/A' }}</td>
                 <td>{{ donor.phone or 'N/A' }}</td>
                 <td>{{ donor.email or 'N/A' }}</td>
-                <td>{{ donor.payment_method or 'N/A' }}</td>
+                <td>{{ donor.payment_method or 'N/A' }}</td><td>{{ donor.payment_status }}</td>
                 <td>
                     {% if donor.payment_proof %}
                         <a href="{{ donor.payment_proof }}" target="_blank">View Proof</a>
