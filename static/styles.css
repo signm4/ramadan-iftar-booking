@@ -48,3 +48,10 @@ th { background:#eef3ed; color:var(--green); }
 td .button { padding:7px 10px; white-space:nowrap; }
 .error { color:#9b2525; }
 @media(max-width:520px) { .container,.form-container { padding:20px; margin:20px auto; } .site-header { padding:14px 16px; } .site-header .brand { font-size:14px; } .site-header a { font-size:13px; } }
+
+.choose-masjid form { display:flex; flex-direction:column; gap:20px; }
+.choose-masjid .button { width:100%; }
+body.sanmarcos { --green:#263f59; --paper:#f3f6fa; --ink:#263747; --line:#d5dfe9; }
+.site-header .brand a { font-size:22px; text-decoration:none; }
+input[type=checkbox] { width:auto; min-height:0; }
+[hidden] { display:none !important; }
