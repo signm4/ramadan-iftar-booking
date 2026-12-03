@@ -6,11 +6,11 @@
     <title>Admin Login - {{ masjid }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
-<body>
+<body class="{{ mosques[masjid].theme if masjid else '' }}">
     <div class="container">
-        <p class="eyebrow">MASJID BILAL</p><h1>Admin Login</h1>
-        <form class="login-form" action="/admin-login/{{ masjid }}" method="POST">
-            <label for="username">Username:</label>
+        <p class="eyebrow">{{ mosques[masjid].short if masjid else 'Book Iftar Company' }}</p><h1>Admin Login</h1>
+        <form class="login-form" action="{{ url_for('admin_login',masjid=masjid) if masjid else url_for('company_login') }}" method="POST">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><label for="username">Username:</label>
             <input type="text" id="username" name="username" required>
             <label for="password">Password:</label>
             <input type="password" id="password" name="password" required>
