@@ -1,32 +1,71 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Book Iftar - Choose Your Masjid</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book Iftar | Ramadan 2027</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+<style>
+body.landing { background:#f8f7f2; min-height:100vh; display:flex; flex-direction:column; }
+.landing-nav { background:white; border-bottom:1px solid var(--line); }
+.landing-nav-inner { max-width:1080px; margin:auto; padding:16px 24px; display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.landing-brand { display:flex; align-items:center; gap:10px; font-size:23px; font-weight:700; text-decoration:none; }
+.landing-brand img { width:40px; height:40px; }
+.landing-admin { font-size:14px; }
+.landing-main { flex:1; width:min(100% - 32px,760px); margin:0 auto; text-align:center; padding:36px 0; }
+.landing-art { display:block; width:240px; max-width:100%; height:96px; margin:0 auto 20px; }
+.landing-main h1 { font-family:Georgia,serif; font-weight:normal; font-size:clamp(32px,5vw,48px); margin:12px 0; }
+.landing-description { max-width:490px; margin:0 auto 28px; color:var(--muted); }
+.landing-card { background:white; border:1px solid var(--line); border-radius:10px; max-width:480px; margin:auto; padding:28px; text-align:left; }
+.landing-card h2 { margin-bottom:6px; }
+.landing-card p { color:var(--muted); font-size:14px; }
+.landing-card form { display:flex; flex-direction:column; gap:10px; }
+.landing-card label { margin:0; }
+.landing-card select { min-height:50px; }
+.landing-card button { margin-top:12px; width:100%; min-height:48px; }
+.landing-steps { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; max-width:540px; margin:32px auto 0; }
+.landing-step { font-size:13px; color:var(--muted); }
+.landing-step svg { display:block; width:26px; height:26px; margin:0 auto 8px; color:var(--green); }
+.landing-footer { border-top:1px solid var(--line); text-align:center; padding:20px 16px; color:var(--muted); font-size:13px; }
+.landing-footer strong { color:var(--green); }
+.landing-footer p { margin:4px 0; }
+@media(max-width:480px) { .landing-nav-inner { padding:12px 16px; } .landing-brand { font-size:20px; } .landing-main { padding:24px 0; } .landing-card { padding:20px; } .landing-steps { gap:8px; } }
+</style>
 </head>
-<body>
-    <div class="container">
-        <header class="header">
-            <img src="{{ url_for('static', filename='mainLogo.jpg') }}" alt="Main Logo" class="logo" height="200px">
-            <p class="eyebrow">RAMADAN 2027</p><h1>Book Iftar</h1><h2>Sponsor an Iftar</h2>
-            <p>Support your community by sponsoring an Iftar meal this Ramadan.</p>
-        </header>
-        <div class="choose-masjid">
-            <h2>Choose Your Masjid</h2>
-            <form action="/select-masjid" method="GET">
-                <select id="masjid" name="masjid" required>
-                    <option value="" disabled selected>Select Your Masjid</option>
-                    {% for key, mosque in mosques.items() %}<option value="{{ key }}">{{ mosque.name }}{% if key == "MasjidBilal" %} (Masjid Bilal){% else %} (Test){% endif %}</option>{% endfor %}
-                </select>
-
-                <button type="submit" class="button">Continue</button>
-            </form>
-        </div>
-        <footer class="footer"><p><a href="{{ url_for('company_login') }}">Book Iftar company admin</a></p>
-            <p>&copy; 2027 BookIftar.com. All rights reserved.</p>
-        </footer>
-    </div>
+<body class="landing">
+<header class="landing-nav"><nav class="landing-nav-inner" aria-label="Main navigation">
+<a class="landing-brand" href="{{ url_for('home') }}"><img src="{{ url_for('static',filename='mainLogo.jpg') }}" alt="">Book Iftar</a>
+<a class="landing-admin" href="{{ url_for('company_login') }}">Admin portal</a>
+</nav></header>
+<main class="landing-main">
+<svg class="landing-art" viewBox="0 0 300 110" aria-hidden="true" fill="none">
+<g stroke="#a4b3a5" stroke-width="1.4" stroke-linejoin="round"><path d="M85 100V30L92 18L99 30V100 M201 100V30L208 18L215 30V100 M108 100V62Q108 39 150 22Q192 39 192 62V100 M70 100H230 M135 100V76Q150 53 165 76V100 M116 67V79 M184 67V79 M150 22V12"/></g>
+<path d="M244 12A14 14 0 1 0 259 32A12 12 0 0 1 244 12" fill="#b7a16c"/>
+<g fill="#b7a16c"><circle cx="58" cy="23" r="2"/><circle cx="232" cy="49" r="1.5"/><circle cx="270" cy="9" r="1.5"/></g>
+</svg>
+<p class="eyebrow">RAMADAN 2027</p>
+<h1>Bring your community together.</h1>
+<p class="landing-description">Sponsor an Iftar at your local mosque and share the blessings of Ramadan.</p>
+<section class="landing-card" aria-labelledby="sponsor-heading">
+<h2 id="sponsor-heading">Sponsor an Iftar</h2>
+<p>Choose a participating mosque to get started.</p>
+<form action="{{ url_for('select_masjid') }}" method="GET">
+<label for="masjid">Select your mosque</label>
+<select id="masjid" name="masjid" required>
+<option value="" disabled selected>Choose your mosque</option>
+{% for key, mosque in mosques.items() %}
+<option value="{{ key }}">{{ mosque.name }}{% if key == 'MasjidBilal' %} (Masjid Bilal){% else %} (Test){% endif %}</option>
+{% endfor %}
+</select>
+<button type="submit">Continue <span aria-hidden="true">&rarr;</span></button>
+</form>
+</section>
+<section class="landing-steps" aria-label="How sponsorship works">
+<div class="landing-step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>Choose a mosque</div>
+<div class="landing-step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M8 14h2m4 0h2m-8 3h2"/></svg>Select a date</div>
+<div class="landing-step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 21 4 13C-2 7 6 1 12 7c6-6 14 0 8 6Z"/></svg>Sponsor an Iftar</div>
+</section>
+</main>
+<footer class="landing-footer"><strong>Book Iftar</strong><p>Connecting communities through Ramadan.</p><p>&copy; 2027 Book Iftar. All rights reserved.</p></footer>
 </body>
 </html>
